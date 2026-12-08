@@ -6,7 +6,7 @@
 //   recording/  safety-log / autosave archiving, crash recovery
 //   storage/    atomic writes, data store, settings, sessions, cert registry, caches
 //   microsoft/  MSAL sign-in, SharePoint lists, job templates, Graph mail, leak outbox
-//   ai/         OpenAI helpers
+//   ai/         Claude helpers
 //   export/     certificate PDF, CSV, customer package
 //   geotab/     Geotab integration (kept pending a decision)
 //   companion/  phone companion server hooks

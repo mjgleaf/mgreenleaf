@@ -4,7 +4,7 @@ import { Button, Card, Field, Input, Select, PageHeader, Segmented, Modal, Badge
 import { useSettings, useTheme } from '../../app/settings';
 import { useNotify } from '../../app/notify';
 
-const FIELDS = ['clientId', 'tenantId', 'sharepointSite', 'leadListName', 'openaiKey', 't24GroupId', 'servicePin'];
+const FIELDS = ['clientId', 'tenantId', 'sharepointSite', 'leadListName', 'anthropicKey', 't24GroupId', 'servicePin'];
 
 function useUpdater() {
   const [status, setStatus] = useState(null);
@@ -34,7 +34,7 @@ function SettingsForm({ onSaved }) {
     FIELDS.forEach(k => { d[k] = settings[k] ?? ''; });
     d.t24GroupId = Number(settings.t24GroupId) || 0;
     setDraft(d);
-  }, [settings.clientId, settings.tenantId, settings.sharepointSite, settings.leadListName, settings.openaiKey, settings.t24GroupId, settings.servicePin]);
+  }, [settings.clientId, settings.tenantId, settings.sharepointSite, settings.leadListName, settings.anthropicKey, settings.t24GroupId, settings.servicePin]);
 
   const set = (k) => (e) => setDraft(d => ({ ...d, [k]: e?.target ? e.target.value : e }));
   const dirty = FIELDS.some(k => String(draft[k] ?? '') !== String(settings[k] ?? (k === 't24GroupId' ? 0 : '')));
@@ -91,8 +91,8 @@ function SettingsForm({ onSaved }) {
       </Card>
 
       <Card title="AI assistant">
-        <Field label="OpenAI API key" hint="Used for AI certificate generation, layout and the Standard Finder. Stored encrypted on this computer.">
-          <Input type="password" value={draft.openaiKey || ''} onChange={set('openaiKey')} placeholder="sk-…" />
+        <Field label="Claude (Anthropic) API key" hint="Used for Build with AI, the Standard Finder and the automatic certificate layout. Stored encrypted on this computer.">
+          <Input type="password" value={draft.anthropicKey || ''} onChange={set('anthropicKey')} placeholder="sk-ant-…" />
         </Field>
       </Card>
 

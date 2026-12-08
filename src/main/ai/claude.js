@@ -1,99 +1,126 @@
-// OpenAI-backed helpers: Standard Finder (determineStandard), AI certificate
+// Claude-backed helpers: Standard Finder (determineStandard), AI certificate
 // generator/chat (generateCertTemplate) and preview layout optimiser
-// (optimizeCertLayout). Prompts are kept verbatim from v1 main.js.
-const axios = require('axios');
+// (optimizeCertLayout). Replaces the v1 OpenAI (gpt-4o) calls; prompts are the
+// same apart from the JSON-output wording.
+const sdk = require('@anthropic-ai/sdk');
+const Anthropic = sdk.default || sdk;
 const { loadSettings } = require('../storage/settings');
 
-async function determineStandard(event, answers) {
-    const settings = loadSettings();
-    const openaiKey = process.env.OPENAI_API_KEY || settings.openaiKey;
-    if (!openaiKey) throw new Error('OpenAI key missing. Please check settings or .env file.');
+const MODEL = 'claude-opus-5-5';
+// If Claude's safety classifiers decline a request, the API re-runs it on
+// Anthropic's recommended fallback model instead of failing.
+const FALLBACK = { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' };
 
-    const cleanKey = openaiKey.trim();
+let cached = { key: null, client: null };
 
-    try {
-        const response = await axios.post('https://api.openai.com/v1/chat/completions', {
-            model: "gpt-4o",
-            messages: [
-                {
-                    role: "system",
-                    content: `You are an expert in industrial load testing standards.
-                    
-                    Return your response as a RAW JSON object.
-                    Fields: 
-                    - "standards": An array of objects, one for each applicable standard.
-                      Each object must have:
-                      - "referenceId": ONLY the alphanumeric identifier (e.g. "ASME B30.2", "OSHA 1910.179"). No sentences.
-                      - "explanation": A concise explanation of why this standard applies.
-                    - "generalExplanation": A summary explanation for the technician.`
+// Key order: Settings → ANTHROPIC_API_KEY (.env) → bundled app-defaults.json
+// (all merged by loadSettings). With none, the SDK's own lookup is used
+// (e.g. an `ant auth login` profile on a developer machine).
+function getClient() {
+    const key = (loadSettings().anthropicKey || '').trim() || null;
+    if (!cached.client || cached.key !== key) {
+        cached = { key, client: key ? new Anthropic({ apiKey: key }) : new Anthropic() };
+    }
+    return cached.client;
+}
+
+function friendlyError(prefix, err) {
+    let detail;
+    if (err instanceof Anthropic.AuthenticationError) {
+        detail = 'Claude API key missing or invalid. Add your Anthropic API key in Settings.';
+    } else if (err instanceof Anthropic.PermissionDeniedError) {
+        detail = 'This Anthropic API key is not allowed to use this model.';
+    } else if (err instanceof Anthropic.RateLimitError) {
+        detail = 'Too many AI requests right now. Wait a minute and try again.';
+    } else if (err instanceof Anthropic.APIConnectionError) {
+        detail = 'Could not reach Claude. Check the internet connection.';
+    } else if (err instanceof Anthropic.APIError) {
+        detail = err.error?.error?.message || err.message;
+    } else {
+        detail = err?.message || String(err);
+        // No credentials anywhere: the SDK throws before sending.
+        if (/api ?key|auth/i.test(detail)) detail = 'Claude API key missing. Add your Anthropic API key in Settings.';
+    }
+    console.error(`${prefix}:`, err?.status || '', detail);
+    return new Error(`${prefix}: ${detail}`);
+}
+
+// Text of the reply (thinking blocks are skipped). A refusal has no usable content.
+function replyText(message) {
+    if (message.stop_reason === 'refusal') {
+        throw new Error('Claude declined this request. Try rewording it.');
+    }
+    if (message.stop_reason === 'max_tokens') {
+        throw new Error('The AI reply was cut off before it finished. Try again with a shorter request.');
+    }
+    return message.content.filter(b => b.type === 'text').map(b => b.text).join('').trim();
+}
+
+// For replies without a schema: take the JSON object even if it arrives in a code fence.
+function parseJsonReply(text) {
+    const unfenced = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    try { return JSON.parse(unfenced); } catch { /* fall through */ }
+    const a = unfenced.indexOf('{'), b = unfenced.lastIndexOf('}');
+    if (a >= 0 && b > a) return JSON.parse(unfenced.slice(a, b + 1));
+    throw new Error('The AI reply was not valid JSON.');
+}
+
+// ── Standard Finder ──────────────────────────────────────────────────────────
+const STANDARDS_SCHEMA = {
+    type: 'object',
+    properties: {
+        standards: {
+            type: 'array',
+            items: {
+                type: 'object',
+                properties: {
+                    referenceId: { type: 'string', description: 'Only the identifier, e.g. "ASME B30.2" or "OSHA 1910.179". No sentences.' },
+                    explanation: { type: 'string', description: 'Concise reason this standard applies.' },
                 },
-                {
-                    role: "user",
-                    content: `Identify ALL applicable standards for: ${answers.equipment} in ${answers.environment}. Target load: ${answers.wllPercentage}. If multiple standards apply (e.g. both ASME and OSHA), include all of them.`
-                }
-            ],
-            response_format: { type: "json_object" },
-            temperature: 0
-        }, {
-            headers: {
-                'Authorization': `Bearer ${cleanKey}`,
-                'Content-Type': 'application/json'
-            }
+                required: ['referenceId', 'explanation'],
+                additionalProperties: false,
+            },
+        },
+        generalExplanation: { type: 'string', description: 'Summary explanation for the technician.' },
+    },
+    required: ['standards', 'generalExplanation'],
+    additionalProperties: false,
+};
+
+function cleanReferenceId(id) {
+    id = String(id || '');
+    if (id.includes(' ') && id.length > 20) {
+        const match = id.match(/(ASME|OSHA|ASTM|ISO|CMAA)\s?[A-Z0-9.]+/i);
+        if (match) id = match[0];
+    }
+    return id.trim().toUpperCase();
+}
+
+async function determineStandard(event, answers) {
+    try {
+        const message = await getClient().beta.messages.create({
+            model: MODEL,
+            max_tokens: 16000,
+            ...FALLBACK,
+            output_config: { effort: 'medium', format: { type: 'json_schema', schema: STANDARDS_SCHEMA } },
+            system: 'You are an expert in industrial load testing standards. List every applicable standard with a short reason for each, plus a summary for the technician.',
+            messages: [{
+                role: 'user',
+                content: `Identify ALL applicable standards for: ${answers.equipment} in ${answers.environment}. Target load: ${answers.wllPercentage}. If multiple standards apply (e.g. both ASME and OSHA), include all of them.`,
+            }],
         });
-
-        const content = response.data.choices[0].message.content;
-        try {
-            const parsed = JSON.parse(content);
-            const standards = (parsed.standards || []).map(s => {
-                let id = s.referenceId || s.id || "";
-                if (id.includes(' ') && id.length > 20) {
-                    const match = id.match(/(ASME|OSHA|ASTM|ISO|CMAA)\s?[A-Z0-9.]+/i);
-                    if (match) id = match[0];
-                }
-                return {
-                    referenceId: id.trim().toUpperCase(),
-                    explanation: s.explanation || ""
-                };
-            }).filter(s => s.referenceId !== "");
-
-            // Support legacy single-result format just in case
-            if (standards.length === 0 && (parsed.referenceId || parsed.conciseStandard)) {
-                let id = parsed.referenceId || parsed.conciseStandard || "";
-                if (id.includes(' ') && id.length > 20) {
-                    const match = id.match(/(ASME|OSHA|ASTM|ISO|CMAA)\s?[A-Z0-9.]+/i);
-                    if (match) id = match[0];
-                }
-                standards.push({
-                    referenceId: id.trim().toUpperCase(),
-                    explanation: parsed.explanation || ""
-                });
-            }
-
-            return {
-                standards: standards,
-                generalExplanation: parsed.generalExplanation || ""
-            };
-        } catch (e) {
-            return {
-                standards: [{ referenceId: "CHECK STANDARD", explanation: "Parsing error" }],
-                generalExplanation: content
-            };
-        }
+        const parsed = JSON.parse(replyText(message));
+        const standards = (parsed.standards || [])
+            .map(s => ({ referenceId: cleanReferenceId(s.referenceId), explanation: s.explanation || '' }))
+            .filter(s => s.referenceId !== '');
+        return { standards, generalExplanation: parsed.generalExplanation || '' };
     } catch (err) {
-        const errorDetail = err.response?.data?.error?.message || err.message;
-        console.error('AI Error Detail:', err.response?.data || err.message);
-        throw new Error(`AI Assistant Error: ${errorDetail}`);
+        throw friendlyError('AI Assistant Error', err);
     }
 }
 
-async function generateCertTemplate(event, description, conversationHistory, currentState) {
-    const settings = loadSettings();
-    const openaiKey = process.env.OPENAI_API_KEY || settings.openaiKey;
-    if (!openaiKey) throw new Error('OpenAI key missing. Please add your API key in Settings.');
-
-    const cleanKey = openaiKey.trim();
-
-    const systemPrompt = `You are an expert in industrial load testing certificate generation for Hydro-Wates / Scofield Group, LLC.
+// ── Certificate generator / chat ─────────────────────────────────────────────
+const CERT_SYSTEM_PROMPT = `You are an expert in industrial load testing certificate generation for Hydro-Wates / Scofield Group, LLC.
 
 CONVERSATION FLOW:
 When the user first describes a test, DO NOT immediately generate a certificate. Instead, ask clarifying questions to gather the information you need. Ask about:
@@ -108,7 +135,7 @@ When the user first describes a test, DO NOT immediately generate a certificate.
 Ask 3-5 focused questions at a time. You may need multiple rounds. When you have enough information, generate the certificate.
 
 RESPONSE FORMAT:
-Always return a JSON object. There are two response types:
+Every reply is a single JSON object and nothing else: no code fences, no text before or after it. There are two response types:
 
 1. QUESTIONS (when you need more info):
    { "message": "your questions here", "ready": false }
@@ -204,6 +231,7 @@ DYNAMIC SCHEMA FORMAT (required when certLayout is "dynamic"):
     ]
   }
 }
+(The // comments above explain the format; never put comments in your JSON.)
 
 FORMATTING — every certificate MUST be visually polished and professional. Follow these rules:
 
@@ -252,93 +280,85 @@ RULES:
 - When modifying an existing certificate, return the COMPLETE updated formData. Preserve all existing data unless the user asks to change it.
 - For follow-ups on a dynamic certificate, also return the full testSchema (even if unchanged) so the schema persists.`;
 
+async function generateCertTemplate(event, description, conversationHistory, currentState) {
     const isFollowUp = conversationHistory && conversationHistory.length > 0;
 
-    const messages = [{ role: "system", content: systemPrompt }];
+    // The long, unchanging instructions are cached so follow-up turns cost less.
+    const system = [{ type: 'text', text: CERT_SYSTEM_PROMPT, cache_control: { type: 'ephemeral' } }];
+    const messages = [];
 
     if (isFollowUp) {
-        // Inject the current form state so the AI knows what exists. Strip heavy
-        // runtime fields first — base64 photos and field-tech sheets can be tens of
-        // thousands of tokens (enough to blow past the model's per-minute limit) and
-        // are irrelevant to reasoning about the certificate structure.
-        const { photos, fieldTestSheet, fieldResults, ...leanFormData } = currentState.formData || {};
-        let stateMsg = `CURRENT CERTIFICATE STATE:\ncertLayout: "${currentState.certLayout}"\nformData: ${JSON.stringify(leanFormData, null, 0)}`;
-        if (currentState.testSchema) {
-            stateMsg += `\ntestSchema: ${JSON.stringify(currentState.testSchema, null, 0)}`;
-        }
-        messages.push({ role: "system", content: stateMsg });
+        // Current form state, minus heavy runtime fields: base64 photos and field
+        // sheets can be tens of thousands of tokens and don't affect the structure.
+        const { photos, fieldTestSheet, fieldResults, ...leanFormData } = currentState?.formData || {};
+        let stateMsg = `CURRENT CERTIFICATE STATE:\ncertLayout: "${currentState?.certLayout}"\nformData: ${JSON.stringify(leanFormData)}`;
+        if (currentState?.testSchema) stateMsg += `\ntestSchema: ${JSON.stringify(currentState.testSchema)}`;
+        system.push({ type: 'text', text: stateMsg });
 
-        // Replay conversation history (user/assistant pairs)
         for (const msg of conversationHistory) {
-            if (msg.role === 'user') {
-                messages.push({ role: "user", content: msg.content });
-            } else if (msg.role === 'assistant') {
-                messages.push({ role: "assistant", content: msg.content });
+            if ((msg.role === 'user' || msg.role === 'assistant') && msg.content) {
+                messages.push({ role: msg.role, content: String(msg.content) });
             }
         }
+        // The conversation has to start with the user.
+        while (messages.length && messages[0].role !== 'user') messages.shift();
     } else {
-        messages.push({ role: "user", content: description });
+        messages.push({ role: 'user', content: description });
     }
 
+    let parsed;
     try {
-        const response = await axios.post('https://api.openai.com/v1/chat/completions', {
-            model: "gpt-4o",
+        // Streamed: a full multi-test certificate can be a long reply.
+        const message = await getClient().beta.messages.stream({
+            model: MODEL,
+            max_tokens: 64000,
+            ...FALLBACK,
+            output_config: { effort: 'high' },
+            system,
             messages,
-            response_format: { type: "json_object" },
-            temperature: 0.2
-        }, {
-            headers: {
-                'Authorization': `Bearer ${cleanKey}`,
-                'Content-Type': 'application/json'
-            }
-        });
-
-        const content = response.data.choices[0].message.content;
-        const parsed = JSON.parse(content);
-
-        if (parsed.ready === false || (!parsed.certLayout && !parsed.formData)) {
-            return { message: parsed.message || parsed.summary || 'I need more information.', ready: false };
-        }
-
-        if (!parsed.certLayout || !parsed.formData) {
-            throw new Error('AI response missing required certLayout or formData');
-        }
-
-        const validLayouts = ['crane-hook', 'spreader-beam', 'steel-weight', 'gangway', 'dynamic'];
-        if (!validLayouts.includes(parsed.certLayout)) {
-            parsed.certLayout = 'steel-weight';
-        }
-
-        if (parsed.certLayout === 'dynamic' && !parsed.testSchema) {
-            parsed.certLayout = 'steel-weight';
-        }
-
-        parsed.ready = true;
-        return parsed;
+        }).finalMessage();
+        parsed = parseJsonReply(replyText(message));
     } catch (err) {
-        const errorDetail = err.response?.data?.error?.message || err.message;
-        console.error('AI Template Error:', err.response?.data || err.message);
-        throw new Error(`AI Template Generator Error: ${errorDetail}`);
+        throw friendlyError('AI Template Generator Error', err);
     }
+
+    if (parsed.ready === false || (!parsed.certLayout && !parsed.formData)) {
+        return { message: parsed.message || parsed.summary || 'I need more information.', ready: false };
+    }
+    if (!parsed.certLayout || !parsed.formData) {
+        throw new Error('AI Template Generator Error: the reply was missing the certificate layout or form data.');
+    }
+    const validLayouts = ['crane-hook', 'spreader-beam', 'steel-weight', 'gangway', 'dynamic'];
+    if (!validLayouts.includes(parsed.certLayout)) parsed.certLayout = 'steel-weight';
+    if (parsed.certLayout === 'dynamic' && !parsed.testSchema) parsed.certLayout = 'steel-weight';
+    parsed.ready = true;
+    return parsed;
 }
 
-async function optimizeCertLayout(event, metrics) {
-    const settings = loadSettings();
-    const openaiKey = process.env.OPENAI_API_KEY || settings.openaiKey;
-    if (!openaiKey) throw new Error('OpenAI key missing. Please add your API key in Settings.');
+// ── Preview layout optimiser ─────────────────────────────────────────────────
+const LAYOUT_SCHEMA = {
+    type: 'object',
+    properties: {
+        chartHeights: { type: 'array', items: { type: 'integer' }, description: 'Height in px for each chart, one per chart.' },
+        photoCols: { type: 'integer', enum: [1, 2, 3, 4] },
+        photoHeight: { type: 'integer' },
+        graphPageBreaks: { type: 'array', items: { type: 'boolean' }, description: 'One per chart: true starts that chart on a new printed page.' },
+        graphSpacing: { type: 'integer' },
+    },
+    required: ['chartHeights', 'photoCols', 'photoHeight', 'graphPageBreaks', 'graphSpacing'],
+    additionalProperties: false,
+};
 
-    const cleanKey = openaiKey.trim();
+const LAYOUT_SYSTEM_PROMPT = `You are a document layout expert for proof-load test certificates. You optimize how graphs and photos are arranged on a printed A4 page (275mm tall, usable content area ~930px at screen resolution).
 
-    const systemPrompt = `You are a document layout expert for proof-load test certificates. You optimize how graphs and photos are arranged on a printed A4 page (275mm tall, usable content area ~930px at screen resolution).
+Given metrics about the certificate content, return the optimal layout parameters.
 
-Given metrics about the certificate content, return the optimal layout parameters as a JSON object.
-
-AVAILABLE PARAMETERS:
-- "chartHeights": number[] — height in pixels for EACH chart (array length must match chartCount). Larger = more readable. Charts with more data points benefit from more height.
-- "photoCols": number — columns in the photo grid (1, 2, 3, or 4)
-- "photoHeight": number — height in pixels for each photo cell
-- "graphPageBreaks": { "0": false, "1": false, ... } — whether each graph should start on a new printed page (use sparingly — only when content won't fit one page)
-- "graphSpacing": number — pixel gap between charts (3-10)
+PARAMETERS:
+- chartHeights: height in pixels for EACH chart (array length must match chartCount). Larger = more readable. Charts with more data points benefit from more height.
+- photoCols: columns in the photo grid (1, 2, 3, or 4)
+- photoHeight: height in pixels for each photo cell
+- graphPageBreaks: one boolean per chart — whether that graph starts on a new printed page (use sparingly — only when content won't fit one page)
+- graphSpacing: pixel gap between charts (3-10)
 
 CONSTRAINTS:
 - Total content must fit within ~930px vertically (unless using page breaks)
@@ -355,33 +375,34 @@ GOALS:
 - Fill the page evenly — no large empty gaps
 - Prioritize graph readability (graphs are the most important content)
 - Photos should complement, not dominate
-- Professional, balanced appearance
+- Professional, balanced appearance`;
 
-Return ONLY a raw JSON object with the parameters above.`;
+const clamp = (v, lo, hi, d) => Number.isFinite(+v) ? Math.min(hi, Math.max(lo, Math.round(+v))) : d;
 
+async function optimizeCertLayout(event, metrics) {
     try {
-        const response = await axios.post('https://api.openai.com/v1/chat/completions', {
-            model: "gpt-4o",
-            messages: [
-                { role: "system", content: systemPrompt },
-                { role: "user", content: `Certificate layout metrics:\n${JSON.stringify(metrics, null, 2)}` }
-            ],
-            response_format: { type: "json_object" },
-            temperature: 0.1
-        }, {
-            headers: {
-                'Authorization': `Bearer ${cleanKey}`,
-                'Content-Type': 'application/json'
-            }
+        const message = await getClient().beta.messages.create({
+            model: MODEL,
+            max_tokens: 16000,
+            ...FALLBACK,
+            output_config: { effort: 'low', format: { type: 'json_schema', schema: LAYOUT_SCHEMA } },
+            system: LAYOUT_SYSTEM_PROMPT,
+            messages: [{ role: 'user', content: `Certificate layout metrics:\n${JSON.stringify(metrics, null, 2)}` }],
         });
-
-        const content = response.data.choices[0].message.content;
-        return JSON.parse(content);
+        const r = JSON.parse(replyText(message));
+        // The preview expects graphPageBreaks as { "0": bool, "1": bool, ... }.
+        const graphPageBreaks = {};
+        (r.graphPageBreaks || []).forEach((v, i) => { graphPageBreaks[String(i)] = !!v; });
+        return {
+            chartHeights: (r.chartHeights || []).map(h => clamp(h, 80, 400, 200)),
+            photoCols: clamp(r.photoCols, 1, 4, 2),
+            photoHeight: clamp(r.photoHeight, 60, 300, 160),
+            graphPageBreaks,
+            graphSpacing: clamp(r.graphSpacing, 3, 10, 6),
+        };
     } catch (err) {
-        const errorDetail = err.response?.data?.error?.message || err.message;
-        console.error('AI Layout Error:', err.response?.data || err.message);
-        throw new Error(`AI Layout Error: ${errorDetail}`);
+        throw friendlyError('AI Layout Error', err);
     }
 }
 
-module.exports = { determineStandard, generateCertTemplate, optimizeCertLayout };
+module.exports = { determineStandard, generateCertTemplate, optimizeCertLayout, _internal: { parseJsonReply, cleanReferenceId } };

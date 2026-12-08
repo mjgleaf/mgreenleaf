@@ -10,7 +10,8 @@ const { DEFAULT_GROUP_ID } = require('../config/hardware');
 // Keys that contain sensitive credentials — encrypted with safeStorage.
 // 'chrPassword' is kept (C.H. Robinson code is gone) so a value an older
 // version saved stays encrypted at rest when settings are re-saved.
-const SENSITIVE_KEYS = ['openaiKey', 'chrPassword', 'geotabPassword'];
+// 'openaiKey' is kept for the same reason (AI moved to Claude in 2.0).
+const SENSITIVE_KEYS = ['anthropicKey', 'openaiKey', 'chrPassword', 'geotabPassword'];
 
 function encryptValue(value) {
     if (!value || !safeStorage.isEncryptionAvailable()) return value;
@@ -76,7 +77,7 @@ function loadSettings() {
         tenantId: process.env.AZURE_TENANT_ID || bundled.tenantId || '',
         sharepointSite: bundled.sharepointSite || 'https://hydrowates.sharepoint.com/sites/Hydro-WatesFiles',
         leadListName: bundled.leadListName || 'Lead List',
-        openaiKey: process.env.OPENAI_API_KEY || bundled.openaiKey || '',
+        anthropicKey: process.env.ANTHROPIC_API_KEY || bundled.anthropicKey || '',
         t24GroupId: DEFAULT_GROUP_ID,
         t24ScaleFactors: {},
         t24TagNames: {}, // tag hex -> friendly name (e.g. "58E3": "LL-1053")
