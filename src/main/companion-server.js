@@ -242,8 +242,9 @@ class CompanionServer {
         this.currentState.devices[packet.tag] = packet;
 
         // Recalculate total load
+        // Only the assigned cells count (matches the desktop total).
         let total = 0;
-        this.currentState.selectedTags.forEach(tag => {
+        (this.currentState.selectedTags || []).slice(0, this.currentState.cellCount || 1).forEach(tag => {
             if (tag && this.currentState.devices[tag]) {
                 total += this.currentState.devices[tag].value;
             }

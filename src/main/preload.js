@@ -1,8 +1,6 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
-    // Add API methods here
-    ping: () => ipcRenderer.invoke('ping'),
     openFile: () => ipcRenderer.invoke('dialog:openFile'),
     saveData: (data, filename) => ipcRenderer.invoke('storage:save', data, filename),
     loadData: (filename) => ipcRenderer.invoke('storage:load', filename),
@@ -121,10 +119,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     // Utilities
     openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
     openBundledDoc: (filename) => ipcRenderer.invoke('shell:openBundledDoc', filename),
-
-    // C.H. Robinson Navisphere
-    fetchCHRShipments: () => ipcRenderer.invoke('chr:fetchShipments'),
-    getCHRShipmentsCache: () => ipcRenderer.invoke('chr:getShipmentsCache'),
 
     // Geotab API Integration
     authenticateGeotab: (credentials) => ipcRenderer.invoke('geotab:authenticate', credentials),
