@@ -4,8 +4,8 @@
     "description": "Live load monitoring companion for OSCAR",
     "start_url": "/",
     "display": "standalone",
-    "background_color": "#080b12",
-    "theme_color": "#1d4280",
+    "background_color": "#0b1018",
+    "theme_color": "#0b1018",
     "orientation": "portrait",
     "icons": [
         {

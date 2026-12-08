@@ -61,6 +61,7 @@
     }
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.18.0",
     "@azure/msal-node": "^1.18.4",
     "axios": "^1.13.3",
     "docxtemplater": "^3.67.6",
@@ -68,7 +69,6 @@
     "electron-updater": "^6.8.3",
     "express": "^5.2.1",
     "node-hid": "^3.2.0",
-    "openai": "^6.16.0",
     "papaparse": "^5.4.1",
     "pizzip": "^3.2.0",
     "qrcode.react": "^4.2.0",

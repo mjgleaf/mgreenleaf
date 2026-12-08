@@ -2001,7 +2001,13 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                         const isExpanded = lo.descriptionPlacement === 'expanded';
                                         const testLabel = lo.testLabel || 'Item';
                                         const titleCol = (testSchema.columns || []).find(c => c.role === 'title');
-                                        const subtitleCol = (testSchema.columns || []).find(c => c.role === 'subtitle');
+                                        // Fallback for schemas that imply the description (per-test
+                                        // `description` + descriptionPlacement) instead of marking a
+                                        // role:'subtitle' column — otherwise it never prints. The row
+                                        // title fallback is editor-only: in print the groupBy band
+                                        // already shows the equipment name.
+                                        const subtitleCol = (testSchema.columns || []).find(c => c.role === 'subtitle')
+                                            || ((lo.descriptionPlacement || dynRows.some(t => t && t.description)) ? { key: 'description', label: 'Description' } : null);
                                         const tableCols = (testSchema.columns || []).filter(c => c.role !== 'title' && c.role !== 'subtitle');
                                         const conditionalVisible = {};
                                         tableCols.forEach(col => {
@@ -2021,7 +2027,13 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                                 });
                                             }
                                         });
-                                        const totalCols = 1 + 1 + visibleCols.length + groupTableCols.length;
+                                        // The title/description column only earns its place when the
+                                        // schema has a role:'title' column. Without one (equipment name
+                                        // in the groupBy band, description in its own expanded row or
+                                        // the inline Details column) it rendered as a wide blank cell
+                                        // on every test row.
+                                        const hasTitleCell = !!titleCol;
+                                        const totalCols = 1 + (hasTitleCell ? 1 : 0) + visibleCols.length + groupTableCols.length;
                                         const baseFontSize = isDetailed ? '0.82rem' : '0.78rem';
                                         const cellPad = isDetailed ? '10px' : '6px';
 
@@ -2050,7 +2062,7 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                                 <thead>
                                                     <tr>
                                                         <th style={{ width: '32px' }}>{testLabel}</th>
-                                                        <th>{titleCol?.label || 'Equipment / Description'}</th>
+                                                        {hasTitleCell && <th>{titleCol?.label || 'Equipment / Description'}</th>}
                                                         {!isExpanded && subtitleCol && <th style={{ fontSize: '0.65rem' }}>Details</th>}
                                                         {visibleCols.map(col => (
                                                             <th key={col.key} style={{ width: col.width || '78px', fontSize: col.width && parseInt(col.width) < 60 ? '0.65rem' : undefined }}>{col.label}</th>
@@ -2091,6 +2103,7 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                                         rows.push(
                                                             <tr key={index}>
                                                                 <td style={{ verticalAlign: 'top', paddingTop: cellPad }}>{index + 1}</td>
+                                                                {hasTitleCell && (
                                                                 <td className="text-left" style={{ paddingTop: cellPad, paddingBottom: cellPad }}>
                                                                     {titleCol && (
                                                                         <div className="font-bold" style={{ fontSize: isDetailed ? '0.88rem' : '0.82rem', color: '#1a3a6c', borderBottom: '1px solid #1a3a6c', paddingBottom: '1px', marginBottom: isExpanded ? '2px' : '4px', lineHeight: '1.15' }}>
@@ -2103,6 +2116,7 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                                                         </div>
                                                                     )}
                                                                 </td>
+                                                                )}
                                                                 {!isExpanded && subtitleCol && (
                                                                     <td className="text-left" style={{ verticalAlign: 'top', paddingTop: cellPad, fontSize: '0.68rem', fontStyle: 'italic', lineHeight: '1.25', maxWidth: '180px' }}>
                                                                         {test[subtitleCol.key] || ''}
@@ -2135,8 +2149,7 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                                     })}
                                                     {lo.showSummary && lo.summaryColumns?.length > 0 && (
                                                         <tr style={{ borderTop: '2px solid #1a3a6c', fontWeight: 700 }}>
-                                                            <td></td>
-                                                            <td className="text-left" style={{ fontSize: baseFontSize, color: '#1a3a6c' }}>SUMMARY</td>
+                                                            <td colSpan={hasTitleCell ? 2 : 1} className="text-left" style={{ fontSize: baseFontSize, color: '#1a3a6c' }}>SUMMARY</td>
                                                             {!isExpanded && subtitleCol && <td></td>}
                                                             {visibleCols.map(col => {
                                                                 const sc = lo.summaryColumns.find(s => s.key === col.key);
@@ -3681,8 +3694,22 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
 
             {/* Dynamic Test Records */}
             {certLayout === 'dynamic' && testSchema && (formData.dynamicTests || []).slice(0, parseInt(formData.numTests)).map((test, index) => {
-                const titleCol = (testSchema.columns || []).find(c => c.role === 'title');
-                const subtitleCol = (testSchema.columns || []).find(c => c.role === 'subtitle');
+                const dynLo = testSchema.layout || {};
+                let titleCol = (testSchema.columns || []).find(c => c.role === 'title');
+                let subtitleCol = (testSchema.columns || []).find(c => c.role === 'subtitle');
+                // AI-generated schemas sometimes IMPLY these instead of marking
+                // role:'title'/'subtitle' columns: the row title via layout.groupBy
+                // and the description via descriptionPlacement + a per-test
+                // `description` value. Without these fallbacks such certificates
+                // rendered no equipment input, no description input, and (because
+                // the first selects live in the title row) no Load Type dropdown.
+                if (!titleCol && dynLo.groupBy) {
+                    const hf = (testSchema.headerFields || []).find(h => h.key === dynLo.groupBy);
+                    titleCol = { key: dynLo.groupBy, label: hf?.label || 'Equipment Tested' };
+                }
+                if (!subtitleCol && (dynLo.descriptionPlacement || test.description !== undefined)) {
+                    subtitleCol = { key: 'description', label: 'Description' };
+                }
                 const fieldCols = (testSchema.columns || []).filter(c => c.role !== 'title' && c.role !== 'subtitle');
                 const selectCols = fieldCols.filter(c => c.type === 'select');
                 const textCols = fieldCols.filter(c => c.type !== 'select' && c.type !== 'textarea');
@@ -3730,7 +3757,8 @@ const CertificateView = ({ data, jobId, onUpdateMetadata, onPreviewModeChange, s
                                 />
                             </div>
                         ))}
-                        {selectCols.slice(2).map(col => (
+                        {/* Without a title row the first two selects have no home — render them here */}
+                        {selectCols.slice(titleCol ? 2 : 0).map(col => (
                             <div className="form-group" key={col.key}>
                                 <label>{col.label}</label>
                                 <select value={test[col.key] || col.options?.[0] || ''} onChange={(e) => handleDynamicTestInput(index, col.key, e.target.value)}>
