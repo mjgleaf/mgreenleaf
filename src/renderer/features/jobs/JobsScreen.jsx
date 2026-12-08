@@ -9,6 +9,8 @@ import { useSettings } from '../../app/settings';
 import { useNotify } from '../../app/notify';
 import { useAuthMessage } from '../../app/msAuth';
 import { useImportData } from './useImportData';
+import ManualJobModal from './ManualJobModal';
+import { TEMP_JOB_RE } from '../../app/jobs';
 
 const fmtDate = (d) => (d ? new Date(d).toLocaleDateString() : '—');
 
@@ -28,6 +30,11 @@ export default function JobsScreen() {
   const [q, setQ] = useState('');
   const [tab, setTab] = useState('sharepoint');
   const [company, setCompany] = useState(null);
+  const [manual, setManual] = useState(null); // null | { job: null } (add) | { job } (edit)
+  const openAdd = () => {
+    if (jobs.recordingRef.current) { notify.warn('Recording in progress', 'Stop the recording before adding a job.'); return; }
+    setManual({ job: null });
+  };
 
   const hidden = settings.hiddenJobIds || [];
 
@@ -93,6 +100,7 @@ export default function JobsScreen() {
         ? `${source.kind === 'live' ? 'Synced with' : 'Saved copy of'} the SharePoint Lead List · ${new Date(source.timestamp).toLocaleString()}`
         : 'Pick the job you are working on'}
         actions={<>
+          <Button icon="plus" onClick={openAdd}>Add job not in list</Button>
           <Button icon="upload" onClick={() => importData()}>Import CSV / Excel</Button>
           <Button variant="primary" icon="refresh" onClick={refresh} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh from SharePoint'}</Button>
         </>} />
@@ -119,7 +127,7 @@ export default function JobsScreen() {
           <div className="cj">
             <div className="cj-id">
               <span className="o-section-title" style={{ margin: 0 }}>Current job</span>
-              <h2>{currentNum || 'Unnamed job'}</h2>
+              <h2>{currentNum || 'Unnamed job'}{current.metadata?.manualEntry && !current.metadata.manualEntry.linkedToSharePointAt && <Badge tone="warn" style={{ marginLeft: 10, verticalAlign: 'middle' }}>Added on site</Badge>}</h2>
               <div className="o-muted">{current.metadata?.leadCompany || current.metadata?.customer || '—'}{current.metadata?.poNumber ? ` · PO ${current.metadata.poNumber}` : ''}</div>
             </div>
             <div className="cj-stats">
@@ -130,8 +138,17 @@ export default function JobsScreen() {
               <Button variant="primary" icon="live" onClick={() => go('live')}>Record</Button>
               <Button icon="review" onClick={() => go('review')} disabled={!current.dataSets.length}>Review data</Button>
               <Button icon="cert" onClick={() => go('cert')}>Certificate</Button>
+              {current.metadata?.manualEntry && <Button icon="edit" onClick={() => setManual({ job: current })}>Edit details</Button>}
             </div>
           </div>
+          {TEMP_JOB_RE.test(currentNum || '') && (
+            <div style={{ marginTop: 12 }}>
+              <Callout tone="warn" title="This job has a temporary number"
+                actions={<Button size="sm" variant="primary" onClick={() => setManual({ job: current })}>Set job number</Button>}>
+                Recordings and certificates are saved under {currentNum}. Set the real HWI number when the office gives it to you; everything moves with it.
+              </Callout>
+            </div>
+          )}
         </Card>
       )}
 
@@ -150,8 +167,11 @@ export default function JobsScreen() {
           {loading && !list.length ? <div style={{ padding: 30, textAlign: 'center' }}><Spinner /> Connecting to SharePoint…</div>
             : shown.length === 0 ? (
               <EmptyState icon="jobs" title={list.length ? 'No matching jobs' : 'No jobs loaded'}
-                action={!list.length && <Button variant="primary" icon="refresh" onClick={refresh}>Refresh from SharePoint</Button>}>
-                {list.length ? 'Try a different search.' : 'Refresh to load awarded Service jobs from the Lead List. Check the SharePoint settings if this keeps failing.'}
+                action={<div className="o-row" style={{ gap: 8, justifyContent: 'center' }}>
+                  {!list.length && <Button variant="primary" icon="refresh" onClick={refresh}>Refresh from SharePoint</Button>}
+                  <Button icon="plus" onClick={openAdd}>Add job not in list</Button>
+                </div>}>
+                {list.length ? 'Try a different search, or add the job by hand if it isn\'t in SharePoint yet.' : 'Refresh to load awarded Service jobs from the Lead List, or add the job by hand to start working now.'}
               </EmptyState>
             ) : (
               <table className="o-table">
@@ -185,15 +205,23 @@ export default function JobsScreen() {
             )}
         </Card>
       ) : (
-        <LocalJobs jobs={localShown} />
+        <LocalJobs jobs={localShown} onEdit={(job) => setManual({ job })} />
       )}
+
+      {tab === 'sharepoint' && shown.length > 0 && (
+        <div className="o-muted" style={{ marginTop: 10 }}>
+          Job not in the list? <button className="linkish" onClick={openAdd}>Add it by hand</button> and keep working. It links up when it appears in SharePoint.
+        </div>
+      )}
+
+      {manual && <ManualJobModal job={manual.job} onClose={() => setManual(null)} />}
 
       {company && <CompanyModal row={company} onClose={() => setCompany(null)} onSelect={() => { select(company); setCompany(null); }} onImport={() => { setCompany(null); importData(company); }} />}
     </div>
   );
 }
 
-function LocalJobs({ jobs: list }) {
+function LocalJobs({ jobs: list, onEdit }) {
   const jobs = useJobs();
   const notify = useNotify();
   const dialog = useDialog();
@@ -208,7 +236,8 @@ function LocalJobs({ jobs: list }) {
             const sets = (j.dataSets || (j.data ? [1] : [])).length;
             return (
               <tr key={j.id} className={isCur ? 'is-current' : undefined}>
-                <td className="nowrap"><b>{j.metadata?.jobNumber || 'Unnamed'}</b></td>
+                <td className="nowrap"><b>{j.metadata?.jobNumber || 'Unnamed'}</b>
+                  {j.metadata?.manualEntry && !j.metadata.manualEntry.linkedToSharePointAt && <Badge tone="warn" style={{ marginLeft: 8 }}>{TEMP_JOB_RE.test(j.metadata.jobNumber || '') ? 'Needs job number' : 'Added on site'}</Badge>}</td>
                 <td className="o-muted">{j.metadata?.leadCompany || j.metadata?.customer || '—'}</td>
                 <td className="num">{sets}</td>
                 <td className="num">{j.metadata?.certificates?.length || (j.metadata?.certData ? 1 : 0)}</td>
@@ -217,7 +246,12 @@ function LocalJobs({ jobs: list }) {
                     if (!jobs.switchJob(j.id)) notify.warn('Recording in progress', 'Stop the recording before switching jobs.');
                   }}>Open</Button>}{' '}
                   <Menu trigger={({ toggle }) => <Button size="sm" variant="ghost" icon="more" onClick={toggle} aria-label="More" />}
-                    items={[{ label: 'Delete from this computer…', icon: 'trash', danger: true, onClick: async () => {
+                    items={[
+                      ...(j.metadata?.manualEntry ? [{ label: TEMP_JOB_RE.test(j.metadata.jobNumber || '') ? 'Set job number / details…' : 'Edit details…', icon: 'edit', onClick: () => {
+                        if (jobs.recordingRef.current) { notify.warn('Recording in progress', 'Stop the recording first.'); return; }
+                        onEdit(j);
+                      } }, 'divider'] : []),
+                      { label: 'Delete from this computer…', icon: 'trash', danger: true, onClick: async () => {
                       const ok = await dialog.confirm({ title: `Delete ${j.metadata?.jobNumber || 'this job'}?`, danger: true, confirmLabel: 'Delete',
                         message: `Removes ${sets} data set${sets === 1 ? '' : 's'} and all certificate drafts for this job from this computer. SharePoint is not affected. Backups in Recordings are kept.` });
                       if (ok) jobs.deleteJob(j.id);

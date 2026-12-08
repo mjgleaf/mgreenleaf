@@ -39,6 +39,45 @@ export function migrateSaved(saved) {
 
 const sameId = (a, b) => a != null && b != null && a.toString() === b.toString();
 
+// ── Jobs that are not (yet) in the SharePoint Lead List ─────────────────────
+// A technician on site can add a job by hand. It is a normal local job with
+// metadata.manualEntry set, so recording, review and certificates all work.
+// Without a job number it gets a temporary TEMP-YYMMDD-HHMM number that can be
+// changed later; when the job later appears in SharePoint, selecting it there
+// fills in the SharePoint details on the same local job.
+export const TEMP_JOB_RE = /^TEMP-\d{6}-\d{4}(-\d+)?$/i;
+
+export function makeTempJobNumber(date, taken = []) {
+  const p = (n) => String(n).padStart(2, '0');
+  const base = `TEMP-${p(date.getFullYear() % 100)}${p(date.getMonth() + 1)}${p(date.getDate())}-${p(date.getHours())}${p(date.getMinutes())}`;
+  const used = new Set(taken.map(t => String(t).toUpperCase()));
+  if (!used.has(base)) return base;
+  for (let i = 2; ; i++) if (!used.has(`${base}-${i}`)) return `${base}-${i}`;
+}
+
+// SharePoint row → metadata fields, used when a hand-added job shows up in the list.
+export function mergeSharePointIntoManual(meta, row) {
+  const pick = (spVal, cur) => (spVal !== undefined && spVal !== null && spVal !== '' ? spVal : cur);
+  return {
+    ...meta,
+    jobNumber: row.QuoteNum || meta.jobNumber,
+    customer: pick(row.Customer, meta.customer),
+    leadCompany: pick(row.LeadCompany, meta.leadCompany),
+    poDate: pick(row.PODate, meta.poDate),
+    poNumber: pick(row.PONumber, meta.poNumber),
+    manualEntry: { ...meta.manualEntry, linkedToSharePointAt: new Date().toISOString() },
+  };
+}
+
+// Replace a job number inside certificate drafts (projectRef) after a renumber.
+function renumberCertRefs(meta, from, to) {
+  const fix = (cd) => (cd && cd.projectRef === from ? { ...cd, projectRef: to } : cd);
+  const next = { ...meta, jobNumber: to };
+  if (meta.certData) next.certData = fix(meta.certData);
+  if (Array.isArray(meta.certificates)) next.certificates = meta.certificates.map(c => (c?.certData ? { ...c, certData: fix(c.certData) } : c));
+  return next;
+}
+
 export function JobsProvider({ children }) {
   const [jobs, setJobs] = useState([]);
   const [activeJobId, setActiveJobId] = useState(null);
@@ -50,6 +89,8 @@ export function JobsProvider({ children }) {
   const recordingRef = useRef(false);
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
+  const activeJobIdRef = useRef(activeJobId);
+  activeJobIdRef.current = activeJobId;
 
   useEffect(() => {
     getElectronAPI().loadData(FILE).then(saved => {
@@ -100,7 +141,14 @@ export function JobsProvider({ children }) {
     if (!row || recordingRef.current) return null;
     setSpJob(row);
     const existing = jobsRef.current.find(j => j.metadata?.jobNumber === row.QuoteNum);
-    if (existing) { setActiveJobId(existing.id); return existing.id; }
+    if (existing) {
+      // A job added by hand on site has now appeared in SharePoint: fill in its details.
+      if (existing.metadata?.manualEntry && !existing.metadata.manualEntry.linkedToSharePointAt) {
+        setJobs(prev => prev.map(j => sameId(j.id, existing.id) ? { ...j, metadata: mergeSharePointIntoManual(j.metadata || {}, row) } : j));
+      }
+      setActiveJobId(existing.id);
+      return existing.id;
+    }
     const job = {
       id: Date.now(), dataSets: [],
       metadata: { jobNumber: row.QuoteNum, customer: row.Customer, leadCompany: row.LeadCompany, poDate: row.PODate, poNumber: row.PONumber },
@@ -108,6 +156,60 @@ export function JobsProvider({ children }) {
     setJobs(prev => prev.some(j => j.metadata?.jobNumber === row.QuoteNum) ? prev : [job, ...prev]);
     setActiveJobId(job.id);
     return job.id;
+  }, []);
+
+  // Add a job that is not in the SharePoint list (or not loaded). Returns
+  // { ok, id, jobNumber, existing } or { ok:false, error }.
+  // opts.forPendingSave: called while saving a stopped recording (the other
+  // dual-mode test may still be running), so create the job without
+  // re-targeting the current selection; addDataSet selects it afterwards.
+  const addManualJob = useCallback((info, opts = {}) => {
+    const select = !opts.forPendingSave;
+    if (select && recordingRef.current) return { ok: false, error: 'Stop the recording before adding a job.' };
+    const taken = jobsRef.current.map(j => j.metadata?.jobNumber).filter(Boolean);
+    const wanted = (info.jobNumber || '').trim().toUpperCase();
+    const existing = wanted && jobsRef.current.find(j => (j.metadata?.jobNumber || '').toUpperCase() === wanted);
+    if (existing) {
+      if (select) { setActiveJobId(existing.id); setSpJob(spFromJob(existing)); }
+      return { ok: true, id: existing.id, jobNumber: existing.metadata.jobNumber, existing: true };
+    }
+    const jobNumber = wanted || makeTempJobNumber(new Date(), taken);
+    const clean = (v) => (v || '').trim();
+    const job = {
+      id: Date.now(), dataSets: [],
+      metadata: {
+        jobNumber,
+        customer: clean(info.customer), leadCompany: clean(info.customer),
+        poNumber: clean(info.poNumber), siteLocation: clean(info.siteLocation),
+        contactName: clean(info.contactName), contactEmail: clean(info.contactEmail),
+        jobNotes: clean(info.notes),
+        manualEntry: { addedAt: new Date().toISOString(), temporaryNumber: !wanted },
+      },
+    };
+    setJobs(prev => [job, ...prev]);
+    if (select) { setActiveJobId(job.id); setSpJob(spFromJob(job)); }
+    return { ok: true, id: job.id, jobNumber, existing: false };
+  }, []);
+
+  // Give a hand-added job its real number (e.g. TEMP-… → HWI-26-512).
+  const renumberJob = useCallback((jobId, newNumber) => {
+    if (recordingRef.current) return { ok: false, error: 'Stop the recording first.' };
+    const to = (newNumber || '').trim().toUpperCase();
+    const job = jobsRef.current.find(j => sameId(j.id, jobId));
+    if (!job) return { ok: false, error: 'Job not found.' };
+    const from = job.metadata?.jobNumber;
+    if (to === (from || '').toUpperCase()) return { ok: true };
+    if (jobsRef.current.some(j => !sameId(j.id, jobId) && (j.metadata?.jobNumber || '').toUpperCase() === to)) {
+      return { ok: false, error: `${to} already exists on this computer. Open that job instead, or pick another number.` };
+    }
+    setJobs(prev => prev.map(j => {
+      if (!sameId(j.id, jobId)) return j;
+      const meta = renumberCertRefs(j.metadata || {}, from, to);
+      meta.manualEntry = { ...(meta.manualEntry || {}), temporaryNumber: false, renumberedFrom: from };
+      return { ...j, metadata: meta };
+    }));
+    if (sameId(jobId, activeJobIdRef.current)) setSpJob(spFromJob({ metadata: { ...job.metadata, jobNumber: to } }));
+    return { ok: true };
   }, []);
 
   // Append a recording / import as a new data set on the job with this
@@ -161,14 +263,19 @@ export function JobsProvider({ children }) {
 
   const value = {
     jobs, loaded, activeJob, activeJobId, spJob, jobNumber, saveStatus, recordingRef,
-    switchJob, selectSharePointJob, addDataSet, updateMetadata, updateDataSet, removeDataSet, clearDataSets, deleteJob,
+    switchJob, selectSharePointJob, addManualJob, renumberJob, addDataSet, updateMetadata, updateDataSet, removeDataSet, clearDataSets, deleteJob,
   };
   return <JobsCtx.Provider value={value}>{children}</JobsCtx.Provider>;
 }
 
 function spFromJob(job) {
   const m = job?.metadata || {};
-  return { QuoteNum: m.jobNumber, JobName: m.jobName, Customer: m.customer, LeadCompany: m.leadCompany, PODate: m.poDate, PONumber: m.poNumber };
+  const sp = { QuoteNum: m.jobNumber, JobName: m.jobName, Customer: m.customer, LeadCompany: m.leadCompany, PODate: m.poDate, PONumber: m.poNumber };
+  // Hand-added jobs carry their own contact/site details for the certificate and e-mail.
+  if (m.siteLocation) sp.ShipToAddress = m.siteLocation;
+  if (m.contactName) sp.ContactName = m.contactName;
+  if (m.contactEmail) sp.ContactEmail = m.contactEmail;
+  return sp;
 }
 
 export const useJobs = () => useContext(JobsCtx);
