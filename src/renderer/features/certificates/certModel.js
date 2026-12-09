@@ -68,10 +68,16 @@ export const testFieldFor = (layout) => (
           : 'tests'
 );
 
+// Today's date on this computer as YYYY-MM-DD (toISOString is UTC, which is
+// already tomorrow on a US evening).
+export function localToday(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 export function defaultCertData() {
   return {
     soldTo: '', facilityLocation: '', customerPO: '', buyer: '', vesselName: '', vesselClass: '',
-    projectRef: '', testDate: new Date().toISOString().split('T')[0], projectMgr: '', certNo: '',
+    projectRef: '', testDate: localToday(), projectMgr: '', certNo: '',
     instruments: [{ instrument: '', capacity: '', serialNo: '', dataLink: '', accuracy: '' }],
     targetLoad: '', equipmentTested: '', equipmentManufacturer: '', equipmentSerial: '', equipmentWll: '',
     hooks: [{ name: 'Main Hook', manufacturer: '', serial: '', wll: '' }],
@@ -350,3 +356,58 @@ export const slotFrom = (meta, name) => ({
   testSchema: meta.testSchema || null,
   aiMessages: meta.aiMessages || [],
 });
+
+// ── "What's missing" before the certificate leaves the building ───────────
+// Returns [{ id, label, severity: 'must'|'should' }]. 'must' = the certificate
+// is not valid without it; 'should' = usually wanted (can still be sent).
+const blank = (v) => v === undefined || v === null || String(v).trim() === '';
+export function certIssues(form, { meta = {}, dataSets = [], layout } = {}) {
+  const out = [];
+  const add = (id, label, severity = 'should') => out.push({ id, label, severity });
+  const jobNumber = meta.jobNumber || '';
+  if (/^TEMP-/i.test(jobNumber)) add('jobNumber', `The job still has a temporary number (${jobNumber}). Set the real HWI number on the Jobs screen.`, 'must');
+  if (blank(form.soldTo)) add('soldTo', 'Customer (Sold to)', 'must');
+  if (blank(form.certNo)) add('certNo', 'Certificate number', 'must');
+  if (blank(form.testDate)) add('testDate', 'Test date', 'must');
+  if (blank(form.customerPO)) add('customerPO', 'Customer P.O.');
+  if (blank(form.facilityLocation)) add('facilityLocation', 'Test facility & location');
+  if (blank(form.projectMgr)) add('projectMgr', 'Project manager');
+  const insts = (form.instruments || []).filter(i => !blank(i.instrument) || !blank(i.serialNo));
+  if (!insts.length) add('instrument', 'Test instrument / load cell', 'must');
+  insts.forEach((inst, i) => {
+    const which = insts.length > 1 ? ` #${i + 1}` : '';
+    if (blank(inst.serialNo)) add(`instSerial${i}`, `Instrument${which} serial number`, 'must');
+    if (blank(inst.capacity)) add(`instCap${i}`, `Instrument${which} capacity`);
+  });
+  if (layout === 'crane-hook') {
+    if (blank(form.equipmentSerial)) add('equipmentSerial', 'Crane serial number');
+    if (blank(form.equipmentWll)) add('equipmentWll', 'Crane WLL');
+    if (blank(form.targetLoad)) add('targetLoad', 'Target test load');
+  }
+  if (layout === 'spreader-beam') {
+    if (blank(form.beamSerial)) add('beamSerial', 'Beam serial number');
+    if (blank(form.beamWll)) add('beamWll', 'Beam WLL');
+  }
+  if (blank(form.referenceStandards)) add('referenceStandards', 'Reference standards');
+  if (layout !== 'steel-weight' && !dataSets.length) add('data', 'No recordings on this job, so the certificate has no graphs.');
+  return out;
+}
+
+// ── Start a certificate from an earlier one ───────────────────────────────
+// Keeps the equipment, instruments, procedure, standards and test set-up.
+// Clears what belongs to the earlier test: certificate number, date,
+// signature, photos and every measured reading. From another job, the
+// customer details are cleared too (the new job's details fill them in).
+export function copyCertData(src, { otherJob = false, today = localToday() } = {}) {
+  const c = normalizeCertData(JSON.parse(JSON.stringify(src || {})));
+  Object.assign(c, { certNo: '', testDate: today, customerSignature: null, customerSignedAt: null, photos: [], graphPageBreaks: {} });
+  c.tests = (c.tests || []).map(t => ({ ...t, measuredForce: null, localTime: null,
+    hookData: (t.hookData || []).map(h => ({ ...h, measuredForce: '' })) }));
+  c.spreaderTests = (c.spreaderTests || []).map(t => ({ ...t, localTime: null,
+    pickPointData: (t.pickPointData || []).map(p => ({ ...p, measuredForce: '' })) }));
+  c.pickPoints = (c.pickPoints || []).map(p => ({ ...p, measuredForce: '' }));
+  c.steelWeightTests = (c.steelWeightTests || []).map(t => ({ ...t, localTime: null, loadCellReading: '' }));
+  c.gangwayTests = (c.gangwayTests || []).map(t => ({ ...t, localTime: null, flowMeterBefore: '', flowMeterAtLoad: '', deflectionBefore: '', deflectionAfter: '', deflectionRecovered: '' }));
+  if (otherJob) Object.assign(c, { soldTo: '', facilityLocation: '', customerPO: '', buyer: '', projectRef: '', vesselName: '', vesselClass: '' });
+  return c;
+}

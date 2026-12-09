@@ -2,13 +2,17 @@ import { useState, useRef, useEffect } from 'react';
 import logo from '../logo.png';
 import { Icon, Badge, Dot, Callout, Button } from '../ui';
 import { useNav, ROUTES } from './nav';
-import { useTheme, useSettings } from './settings';
-import WelcomeGuide from '../features/tools/WelcomeGuide';
+import { useTheme, useRecent } from './settings';
 import { useJobs } from './jobs';
-import { useDevice, useLiveDevices, useNow } from './device';
+import { useDevice, useLiveDevices, useNow, cellProblems } from './device';
 import { useNotify } from './notify';
-import { useRecorderSummary } from './recorder';
+import { useRecorder, useRecorderSummary } from './recorder';
 import { useCompanion } from './companion';
+import { useConnectivity } from './connectivity';
+import { useTagNames } from './settings';
+import { getTagDisplayName } from '../utils/tagNames';
+import CommandPalette from './CommandPalette';
+import Onboarding from './Onboarding';
 
 export default function Shell({ children }) {
   return (
@@ -16,18 +20,27 @@ export default function Shell({ children }) {
       <Sidebar />
       <main className="sh-main" id="main">{children}</main>
       <StatusBar />
-      <FirstRunGuide />
+      <Onboarding />
+      <CommandPalette />
+      <AppEvents />
     </div>
   );
 }
 
-// Customer mode opens the setup guide once, until it is dismissed for good.
-function FirstRunGuide() {
-  const { mode } = useNav();
-  const { settings, loaded, update } = useSettings();
-  const [closed, setClosed] = useState(false);
-  if (mode !== 'customer' || !loaded || closed || settings.customerWelcomeDismissed) return null;
-  return <WelcomeGuide onClose={(dontShow) => { setClosed(true); if (dontShow) update({ customerWelcomeDismissed: true }); }} />;
+// App-wide listeners: "Sign in again" buttons, and the Recent jobs list.
+function AppEvents() {
+  const { mode, go } = useNav();
+  const jobs = useJobs();
+  const { push } = useRecent();
+  useEffect(() => {
+    const onSignIn = () => { if (mode === 'service') go('jobs', { signIn: Date.now() }); };
+    window.addEventListener('oscar:signin', onSignIn);
+    return () => window.removeEventListener('oscar:signin', onSignIn);
+  }, [mode, go]);
+  const num = jobs?.activeJob?.metadata?.jobNumber;
+  const company = jobs?.activeJob?.metadata?.leadCompany || jobs?.activeJob?.metadata?.customer || '';
+  useEffect(() => { if (mode === 'service' && num) push({ jobNumber: num, company }); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, num]);
+  return null;
 }
 
 function Sidebar() {
@@ -61,6 +74,9 @@ function Sidebar() {
         <img src={logo} alt="Hydro-Wates" />
         <div className="name">OSCAR<span className="mode">{mode === 'service' ? 'Service' : 'Customer Center'}</span></div>
       </div>
+      <button className="sh-search" onClick={() => window.dispatchEvent(new CustomEvent('oscar:search'))} title="Search (Ctrl+K)">
+        <Icon name="search" size={15} /><span>Search…</span><kbd>Ctrl K</kbd>
+      </button>
       {items.map((it, i) => it.section ? <div key={i} className="sh-section">{it.section}</div> : (
         <button key={it.id} className={`sh-nav${route === it.id ? ' on' : ''}`} onClick={() => go(it.id)} aria-current={route === it.id ? 'page' : undefined}>
           <span className="ico"><Icon name={it.icon} size={17} /></span>
@@ -100,11 +116,32 @@ function fmtDuration(ms) {
   return `${h ? h + ':' : ''}${String(m).padStart(h ? 2 : 1, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
-export function StatusBar() {
+// One light for the whole measuring setup: red = can't measure, amber =
+// something needs a look, green = all good. Click for what to check.
+function useHealth() {
   const { connected } = useDevice();
-  const { mode } = useNav();
   const snap = useLiveDevices();
   const now = useNow();
+  const rec = useRecorder();
+  const { tagNames } = useTagNames();
+  const liveCount = Object.values(snap.lastReal).filter(t => now - t < 5000).length;
+  if (!connected) return { tone: 'bad', label: 'Dongle unplugged', help: 'Plug the T24 USB dongle into this computer. Recording carries on when it is plugged back in.' };
+  const ids = rec?.dualMode ? ['A', 'B'] : ['A'];
+  const tags = rec ? ids.flatMap(id => rec.tests[id].tags.slice(0, rec.tests[id].cellCount)).filter(Boolean) : [];
+  const probs = cellProblems(tags, snap, now).filter(p => p.kind !== 'frozen');
+  if (probs.length) {
+    const names = probs.map(p => getTagDisplayName(p.tag, tagNames)).join(', ');
+    return { tone: rec?.anyRecording ? 'bad' : 'warn', label: `${probs.length} cell${probs.length === 1 ? '' : 's'} not reporting`, help: `${names}: check each is switched on, its battery, and that it is in range. Try Wake sensors on the Record screen.` };
+  }
+  if (liveCount === 0) return { tone: 'warn', label: 'No load cells heard', help: 'The dongle is connected but no transmitter has reported. Switch them on, or press Wake sensors.' };
+  if (tags.length) return { tone: 'ok', label: `All ${tags.length} cell${tags.length === 1 ? '' : 's'} live`, help: `${liveCount} transmitter${liveCount === 1 ? '' : 's'} heard in total.` };
+  return { tone: 'ok', label: `${liveCount} transmitter${liveCount === 1 ? '' : 's'} live`, help: 'No cells assigned to a test yet. Pick them on the Record screen.' };
+}
+
+export function StatusBar() {
+  const health = useHealth();
+  const conn = useConnectivity();
+  const { mode, go } = useNav();
   const jobs = useJobs();
   const rec = useRecorderSummary();
   const companion = useCompanion();
@@ -119,13 +156,20 @@ export function StatusBar() {
     return () => document.removeEventListener('mousedown', close);
   }, [trayOpen]);
 
-  const liveCount = Object.values(snap.lastReal).filter(t => now - t < 5000).length;
   const worst = notices.some(n => n.tone === 'bad') ? 'bad' : notices.length ? 'warn' : null;
 
   return (
     <footer className="sh-status no-print">
-      <span className={`it${connected ? '' : ' bad'}`}><Dot tone={connected ? 'ok' : 'bad'} />{connected ? 'Dongle connected' : 'Dongle disconnected'}</span>
-      {connected && <span className="it"><Icon name="wifi" size={14} />{liveCount} transmitter{liveCount === 1 ? '' : 's'} live</span>}
+      <button className={`it sh-health ${health.tone}`} onClick={() => go('live')} title={health.help}>
+        <Dot tone={health.tone} pulse={health.tone === 'bad'} />{health.label}
+      </button>
+      {!conn.online && <span className="it bad" title="Your work is saved on this computer. E-mails wait in the outbox until you are back online."><Icon name="cloudOff" size={14} />Offline</span>}
+      {conn.outbox.length > 0 && (
+        <button className="it" style={{ color: 'var(--warn)', fontWeight: 600 }} onClick={conn.flush}
+          title={`${conn.outbox.map(o => `${o.subject} → ${o.to}`).join('\n')}\n\nClick to try sending now.`}>
+          <Icon name="mail" size={14} />{conn.outbox.length} e-mail{conn.outbox.length === 1 ? '' : 's'} waiting to send
+        </button>
+      )}
       {rec.recording && (
         <span className="it rec"><Dot tone="bad" pulse />Recording · {fmtDuration(rec.elapsedMs)} · {rec.samples.toLocaleString()} samples</span>
       )}
@@ -134,7 +178,7 @@ export function StatusBar() {
         {mode === 'service' && jobs && (
           <span className={`it${jobs.saveStatus === 'error' ? ' bad' : ''}`} title="Job data on this computer">
             <Icon name={jobs.saveStatus === 'error' ? 'cloudOff' : 'save'} size={14} />
-            {jobs.saveStatus === 'saving' ? 'Saving…' : jobs.saveStatus === 'error' ? 'Save failed' : 'All changes saved'}
+            {jobs.saveStatus === 'saving' ? 'Saving…' : jobs.saveStatus === 'error' ? 'Save failed — check disk space' : jobs.lastSavedAt ? `All changes saved ${new Date(jobs.lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'All changes saved'}
           </span>
         )}
         {companion.running && <span className="it"><Icon name="phone" size={14} />{companion.clients} phone{companion.clients === 1 ? '' : 's'}</span>}

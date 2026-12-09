@@ -26,6 +26,7 @@ export default function RecordingsScreen() {
   const { tagNames } = useTagNames();
   const [list, setList] = useState(null);
   const [q, setQ] = useState('');
+  const [pendingDelete, setPendingDelete] = useState([]);
 
   const load = useCallback(() => api.listSessions().then(s => setList(s || [])).catch(() => setList([])), []);
   useEffect(() => { load(); }, [load]);
@@ -37,12 +38,17 @@ export default function RecordingsScreen() {
     rec.loadIntoA({ ...full, id: s.id });
     go('live');
   };
-  const remove = async (s) => {
-    const ok = await dialog.confirm({ title: `Delete “${s.name}”?`, danger: true, confirmLabel: 'Delete', message: 'The recording file is permanently deleted from this computer.' });
-    if (!ok) return;
-    await api.deleteSession(s.id);
-    notify.ok('Recording deleted');
-    load();
+  // The file is only deleted once the Undo window has passed.
+  const remove = (s) => {
+    setPendingDelete(p => [...p, s.id]);
+    let undone = false;
+    notify.undoable(`“${s.name}” deleted`, () => { undone = true; setPendingDelete(p => p.filter(id => id !== s.id)); });
+    setTimeout(async () => {
+      if (undone) return;
+      await api.deleteSession(s.id).catch(() => {});
+      setPendingDelete(p => p.filter(id => id !== s.id));
+      load();
+    }, 10500);
   };
   const addToJob = async (s) => {
     const guess = (s.name || '').match(/HWI-\d{2}-\d{3}/i)?.[0] || jobs.jobNumber || '';
@@ -56,7 +62,7 @@ export default function RecordingsScreen() {
     notify.ok(`Added to ${num.trim().toUpperCase()}`);
   };
 
-  const shown = (list || []).filter(s => !q || (s.name || '').toLowerCase().includes(q.toLowerCase()));
+  const shown = (list || []).filter(s => !pendingDelete.includes(s.id)).filter(s => !q || (s.name || '').toLowerCase().includes(q.toLowerCase()));
 
   return (
     <div className="o-page" style={{ maxWidth: 1100 }}>

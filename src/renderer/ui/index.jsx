@@ -2,6 +2,7 @@
 // dialogs and notices look and behave the same everywhere.
 import { useEffect, useRef, useState, useId, createContext, useContext, useCallback, cloneElement, isValidElement, Children } from 'react';
 import Icon from './Icon';
+import { friendlyError } from '../utils/friendlyError';
 
 export { Icon };
 
@@ -165,6 +166,20 @@ export function Callout({ tone = 'info', title, children, actions, icon }) {
       </div>
       {actions && <div className="o-row">{actions}</div>}
     </div>
+  );
+}
+
+// An error in plain language, with the technical text tucked under Details and
+// a "Sign in again" button when the fix is signing in.
+export function ErrorCallout({ error, title }) {
+  if (!error) return null;
+  const f = friendlyError(error);
+  return (
+    <Callout tone="bad" title={title}
+      actions={f.action === 'signin' ? <Button size="sm" onClick={() => window.dispatchEvent(new CustomEvent('oscar:signin'))}>Sign in again</Button> : undefined}>
+      {f.text}
+      {f.detail && <details className="o-toast-detail"><summary>Details</summary>{f.detail}</details>}
+    </Callout>
   );
 }
 

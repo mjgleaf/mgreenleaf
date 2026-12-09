@@ -1,7 +1,7 @@
 // Modal dialogs used by the certificate editor.
 import { useEffect, useRef, useState } from 'react';
 import { getElectronAPI } from '../../utils/electronAPI';
-import { Modal, Button, Field, Input, Textarea, Select, Callout, Spinner } from '../../ui';
+import { Modal, Button, Field, Input, Textarea, Select, Callout, Spinner, ErrorCallout } from '../../ui';
 import Icon from '../../ui/Icon';
 
 // ── Reference-standard finder (AI, 4 questions) ─────────────────────────
@@ -44,7 +44,7 @@ export function StandardFinder({ onApply, onClose }) {
         <Button onClick={() => { setStep(1); setPicked(new Set()); setResult(null); }}>Start over</Button>
         <Button variant="primary" disabled={!canApply} onClick={() => onApply(picked.size ? [...picked].join(', ') : single)}>Apply to certificate</Button>
       </>}>
-      {error && <Callout tone="bad">{error}</Callout>}
+      <ErrorCallout error={error} />
       {step < 5 ? steps[step] : list.length ? (
         <div className="o-col" style={{ gap: 10 }}>
           <p style={{ margin: 0 }}>{result.generalExplanation || 'These standards apply. Pick the ones to put on the certificate.'}</p>
@@ -94,7 +94,7 @@ export function AiChat({ messages, busy, error, onSend, onQuick, onNewChat, onCl
           <div ref={endRef} />
         </div>
       )}
-      {error && <Callout tone="bad">{error}</Callout>}
+      <ErrorCallout error={error} />
       <Textarea autoFocus rows={fresh ? 5 : 2} value={text} disabled={busy}
         onChange={e => setText(e.target.value)}
         onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(false); } }}
@@ -117,7 +117,8 @@ export function EmailDialog({ initial, fileBase, onSend, onClose }) {
     setBusy(true); setStatus(null);
     const res = await onSend(f);
     setBusy(false);
-    if (res?.success) { setStatus({ tone: 'ok', text: 'Certificate sent.' }); setTimeout(onClose, 1200); }
+    if (res?.queued) onClose();
+    else if (res?.success) { setStatus({ tone: 'ok', text: 'Certificate sent.' }); setTimeout(onClose, 1200); }
     else setStatus({ tone: 'bad', text: res?.error || 'The e-mail could not be sent.' });
   };
   return (
@@ -132,7 +133,7 @@ export function EmailDialog({ initial, fileBase, onSend, onClose }) {
         <Field label="Subject"><Input value={f.subject} onChange={set('subject')} /></Field>
         <Field label="Message"><Textarea rows={7} value={f.body} onChange={set('body')} /></Field>
         <div className="o-row o-muted" style={{ gap: 8, fontSize: 13 }}><Icon name="file" size={16} /> Attaches <b>{fileBase}.pdf</b>, sent from your Microsoft 365 account.</div>
-        {status && <Callout tone={status.tone}>{status.text}</Callout>}
+        {status && (status.tone === 'bad' ? <ErrorCallout error={status.text} /> : <Callout tone={status.tone}>{status.text}</Callout>)}
       </div>
     </Modal>
   );
@@ -162,7 +163,36 @@ export function SaveTemplateDialog({ initial, onSave, onClose }) {
         <Field label="Assign to job number" hint="Optional. When a technician opens this job, its certificate fills in from the template (blank fields only).">
           <Input value={jobNumber} onChange={e => setJobNumber(e.target.value)} placeholder="HWI-26-179" />
         </Field>
-        {error && <Callout tone="bad">{error}</Callout>}
+        <ErrorCallout error={error} />
+      </div>
+    </Modal>
+  );
+}
+
+// ── Start from a certificate on another job ─────────────────────────────
+// sources: [{ key, jobNumber, company, name, certNo, testDate, layout, slot }]
+export function CopyFromJobDialog({ sources, onPick, onClose }) {
+  const [q, setQ] = useState('');
+  const needle = q.trim().toLowerCase();
+  const shown = sources.filter(s => !needle || [s.jobNumber, s.company, s.name, s.certNo, s.equipment].some(v => String(v || '').toLowerCase().includes(needle)));
+  return (
+    <Modal title="Copy a certificate from another job" icon="copy" size="wide" onClose={onClose}
+      footer={<Button onClick={onClose}>Cancel</Button>}>
+      <p className="o-muted" style={{ marginTop: 0 }}>
+        The copy keeps the equipment, instruments, procedure, standards and test set-up. The certificate number, date, signature,
+        photos and readings are cleared, and this job's customer details are filled in.
+      </p>
+      <Field label="Search">
+        <Input autoFocus value={q} onChange={e => setQ(e.target.value)} placeholder="Job number, customer, equipment…" />
+      </Field>
+      <div className="o-picklist">
+        {shown.length === 0 && <div className="o-muted" style={{ padding: 12 }}>No certificates on other jobs{needle ? ' match' : ' on this computer yet'}.</div>}
+        {shown.map(s => (
+          <button key={s.key} onClick={() => onPick(s)}>
+            <Icon name="cert" size={16} />
+            <span className="lbl"><b>{s.jobNumber} · {s.name}</b><small>{[s.company, s.equipment, s.certNo, s.testDate].filter(Boolean).join(' · ')}</small></span>
+          </button>
+        ))}
       </div>
     </Modal>
   );

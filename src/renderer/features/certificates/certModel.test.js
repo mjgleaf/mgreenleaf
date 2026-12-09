@@ -97,3 +97,62 @@ describe('helpers', () => {
     expect(emptyTest('dynamic', { columns: [{ key: 'a', type: 'select', options: ['X'] }], groups: [{ toggleKey: 't', fields: [{ key: 'f' }] }] })).toEqual({ a: 'X', t: false, f: '' });
   });
 });
+
+import { certIssues, defaultCertData, copyCertData, localToday } from './certModel';
+describe('certIssues', () => {
+  const good = () => ({
+    ...defaultCertData(), soldTo: 'Crane 1', certNo: 'HW-2026-0100', customerPO: '123', facilityLocation: 'Pittsburgh', projectMgr: 'Reid Scofield',
+    instruments: [{ instrument: '50T load link', capacity: '50 Tons', serialNo: 'LL-1053', dataLink: '', accuracy: '' }],
+    equipmentSerial: 'X1', equipmentWll: '20 Tons', targetLoad: '25 Tons', referenceStandards: 'ASME B30',
+  });
+  it('is empty for a complete crane certificate with data', () => {
+    expect(certIssues(good(), { meta: { jobNumber: 'HWI-26-483' }, dataSets: [{}], layout: 'crane-hook' })).toEqual([]);
+  });
+  it('flags a temporary job number, missing PO and load cell serial', () => {
+    const f = { ...good(), customerPO: '', instruments: [{ instrument: '50T link', capacity: '', serialNo: '' }] };
+    const issues = certIssues(f, { meta: { jobNumber: 'TEMP-261208-1400' }, dataSets: [{}], layout: 'crane-hook' });
+    const ids = issues.map(i => i.id);
+    expect(ids).toEqual(expect.arrayContaining(['jobNumber', 'customerPO', 'instSerial0', 'instCap0']));
+    expect(issues.find(i => i.id === 'instSerial0').severity).toBe('must');
+    expect(issues.find(i => i.id === 'customerPO').severity).toBe('should');
+  });
+  it('notes a job with no recordings', () => {
+    expect(certIssues(good(), { meta: {}, dataSets: [], layout: 'crane-hook' }).map(i => i.id)).toContain('data');
+  });
+});
+
+describe('copyCertData', () => {
+  const src = () => {
+    const d = defaultCertData();
+    d.soldTo = 'Joseph Clark'; d.certNo = 'HW-2026-0007'; d.customerPO = 'PO-1'; d.customerSignature = 'data:x';
+    d.photos = [{ src: 'p' }]; d.instruments[0] = { instrument: '10T ram', capacity: '10 Tons', serialNo: 'MRCW3T1', dataLink: '', accuracy: '' };
+    d.tests[0].measuredForce = 11000; d.tests[0].hookData[0].measuredForce = '11000';
+    return d;
+  };
+  it('keeps the set-up and clears what belongs to the earlier test', () => {
+    const c = copyCertData(src(), { today: '2026-12-08' });
+    expect(c.instruments[0].serialNo).toBe('MRCW3T1');
+    expect(c.soldTo).toBe('Joseph Clark');
+    expect(c).toMatchObject({ certNo: '', testDate: '2026-12-08', customerSignature: null, photos: [] });
+    expect(c.tests[0].measuredForce).toBeNull();
+    expect(c.tests[0].hookData[0].measuredForce).toBe('');
+  });
+  it('clears customer details when copying from another job', () => {
+    const c = copyCertData(src(), { otherJob: true });
+    expect(c.soldTo).toBe('');
+    expect(c.customerPO).toBe('');
+    expect(c.instruments[0].instrument).toBe('10T ram');
+  });
+  it('does not change the original', () => {
+    const s = src();
+    copyCertData(s);
+    expect(s.certNo).toBe('HW-2026-0007');
+    expect(s.tests[0].measuredForce).toBe(11000);
+  });
+});
+
+describe('localToday', () => {
+  it('uses the local calendar date, not UTC', () => {
+    expect(localToday(new Date(2026, 11, 8, 23, 30))).toBe('2026-12-08');
+  });
+});

@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback, useSyncExternalStore, useMemo } from 'react';
 import { getElectronAPI } from '../utils/electronAPI';
-import { liveStore, useDevice } from './device';
+import { liveStore, useDevice, cellProblems } from './device';
+import { getTagDisplayName } from '../utils/tagNames';
 import { useSettings, useTagNames } from './settings';
 import { useJobs } from './jobs';
 import { useNav } from './nav';
@@ -86,6 +87,7 @@ export function RecorderProvider({ children }) {
   // Shared live settings
   const [logInterval, setLogInterval] = useState(0);
   const [wll, setWll] = useState(0);
+  const [targetLoad, setTargetLoad] = useState(0); // lbs; chime + notice when a recording test reaches it
   const [muted, setMuted] = useState(false);
   const [dualMode, setDualModeState] = useState(false);
   const [keepAwake, setKeepAwakeState] = useState(false);
@@ -99,7 +101,7 @@ export function RecorderProvider({ children }) {
   const [loadedSession, setLoadedSession] = useState(null); // { id, name } when Test A holds a recording from history
 
   const refs = useRef({});
-  Object.assign(refs.current, { logInterval, wll, muted, dualMode, sessionName, mode: nav.mode, jobs, tagNames, settings, go: nav.go });
+  Object.assign(refs.current, { logInterval, wll, targetLoad, muted, dualMode, sessionName, mode: nav.mode, jobs, tagNames, settings, go: nav.go });
 
   const preview = useRef([]); // rolling 30 s of { Tag, value, timestamp, "Elapsed (ms)" }
 
@@ -114,6 +116,7 @@ export function RecorderProvider({ children }) {
     if (p.cellCount) tests.A.cellCount = p.cellCount;
     if (p.logInterval !== undefined) setLogInterval(p.logInterval);
     if (p.wllThreshold !== undefined) setWll(p.wllThreshold);
+    if (p.targetLoad !== undefined) setTargetLoad(p.targetLoad);
     if (p.muted !== undefined) setMuted(!!p.muted);
     if (p.displayUnit) setDisplayUnit(p.displayUnit);
     if (p.xUnit) setXUnit(p.xUnit);
@@ -129,10 +132,10 @@ export function RecorderProvider({ children }) {
   useEffect(() => {
     if (!prefsLoaded.current) return;
     const t = setTimeout(() => updateSettings({
-      livePrefs: { cellCount: tests.A.cellCount, logInterval, wllThreshold: wll, keepAwake, displayUnit, xUnit, muted },
+      livePrefs: { cellCount: tests.A.cellCount, logInterval, wllThreshold: wll, targetLoad, keepAwake, displayUnit, xUnit, muted },
     }), 1000);
     return () => clearTimeout(t);
-  }, [logInterval, wll, keepAwake, displayUnit, xUnit, muted, tests.A.cellCount, version]);
+  }, [logInterval, wll, targetLoad, keepAwake, displayUnit, xUnit, muted, tests.A.cellCount, version]);
 
   // ── Overload beep ──
   const audio = useRef(null);
@@ -145,25 +148,79 @@ export function RecorderProvider({ children }) {
     window.addEventListener('pointerdown', unlock);
     return () => { window.removeEventListener('pointerdown', unlock); audio.current?.close(); };
   }, []);
-  const beep = () => {
+  const beep = (freq = 880, at = 0, force = false) => {
     const ctx = audio.current;
     const now = Date.now();
-    if (!ctx || refs.current.muted || now - lastBeep.current < 400) return;
+    if (!ctx || refs.current.muted) return;
+    if (!force && now - lastBeep.current < 400) return;
     lastBeep.current = now;
     if (ctx.state === 'suspended') { ctx.resume(); return; }
     try {
       const osc = ctx.createOscillator(); const gain = ctx.createGain();
       osc.connect(gain); gain.connect(ctx.destination);
-      osc.type = 'square'; osc.frequency.value = 880; gain.gain.value = 0.3;
-      osc.start(); osc.stop(ctx.currentTime + 0.15);
+      osc.type = 'square'; osc.frequency.value = freq; gain.gain.value = 0.3;
+      osc.start(ctx.currentTime + at); osc.stop(ctx.currentTime + at + 0.15);
     } catch { /* ignore */ }
   };
+  // Distinct sounds: overload = fast high beeps; cell lost = two low tones;
+  // target reached = rising two-note chime.
+  const lostSound = () => { beep(440, 0, true); beep(330, 0.22, true); };
+  const targetSound = () => { beep(660, 0, true); beep(990, 0.2, true); };
 
   const activeTagsOf = (t) => t.tags.slice(0, t.cellCount);
   const assignedTags = () => [
     ...activeTagsOf(tests.A),
     ...(refs.current.dualMode ? activeTagsOf(tests.B) : []),
   ].filter(Boolean);
+
+  // ── Test watchdog (twice a second while recording) ──
+  //  - a cell used by a recording test stops reporting → notice + two low tones
+  //  - a recording test's total reaches the target load → chime + toast (once)
+  const alerted = useRef(new Set());
+  const connectedRef = useRef(connected); connectedRef.current = connected;
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const r = refs.current;
+      const recTests = [tests.A, tests.B].filter(t => t.recording && (t.id === 'A' || r.dualMode));
+      if (!recTests.length) { alerted.current.clear(); return; }
+      const snap = liveStore.get();
+      const now = Date.now();
+      const name = (tag) => getTagDisplayName(tag, r.tagNames || {});
+
+      // The dongle-unplugged warning already covers every cell at once.
+      if (connectedRef.current) {
+        const tags = recTests.flatMap(t => activeTagsOf(t)).filter(Boolean);
+        const silent = cellProblems(tags, snap, now).filter(p => p.kind === 'silent' || p.kind === 'missing').map(p => p.tag);
+        for (const tag of silent) {
+          if (alerted.current.has(tag)) continue;
+          alerted.current.add(tag);
+          lostSound();
+          notify.notice({ key: `silent-${tag}`, tone: 'bad', title: `${name(tag)} stopped reporting`,
+            message: 'Recording continues with the other cells. Check the transmitter is switched on, its battery, and that nothing is blocking it from the dongle. Try Wake sensors.' });
+        }
+        for (const tag of [...alerted.current]) {
+          if (!silent.includes(tag)) {
+            alerted.current.delete(tag);
+            notify.dismissNotice(`silent-${tag}`);
+            notify.ok(`${name(tag)} is reporting again`);
+          }
+        }
+      }
+
+      if (r.targetLoad > 0) {
+        for (const t of recTests) {
+          if (t.targetHit) continue;
+          const total = activeTagsOf(t).reduce((a, tag) => a + (tag && snap.devices[tag] ? snap.devices[tag].value : 0), 0);
+          if (Math.abs(total) >= r.targetLoad) {
+            t.targetHit = true;
+            targetSound();
+            notify.ok(`Target load reached${r.dualMode ? ` · Test ${t.id}` : ''}`, `${Math.round(Math.abs(total)).toLocaleString()} lbs (target ${Math.round(r.targetLoad).toLocaleString()} lbs)`);
+          }
+        }
+      }
+    }, 500);
+    return () => clearInterval(iv);
+  }, []);
 
   // ── Packet handling (synchronous, unthrottled) ──
   useEffect(() => liveStore.onPacket((packet, devices) => {
@@ -267,7 +324,7 @@ export function RecorderProvider({ children }) {
     const other = tests[id === 'A' ? 'B' : 'A'];
     if (t.recording) return null;
     if (!activeTagsOf(t).some(Boolean)) return `Assign at least one load cell${refs.current.dualMode ? ` to Test ${id}` : ''} before recording.`;
-    Object.assign(t, { rows: [], markers: [], peaks: {}, peakTotal: null, lastLogged: {}, startedAt: Date.now(), recording: true });
+    Object.assign(t, { rows: [], markers: [], peaks: {}, peakTotal: null, lastLogged: {}, startedAt: Date.now(), recording: true, targetHit: false });
     if (id === 'A') setLoadedSession(null);
     setRecovery(null); // the archived recovery files are no longer offered
     recordingGeneration += 1;
@@ -576,7 +633,7 @@ export function RecorderProvider({ children }) {
 
   const value = useMemo(() => ({
     version, tests, preview: preview.current,
-    logInterval, setLogInterval, wll, setWll, muted, setMuted, dualMode, setDualMode,
+    logInterval, setLogInterval, wll, setWll, targetLoad, setTargetLoad, muted, setMuted, dualMode, setDualMode,
     keepAwake, setKeepAwake, displayUnit, setDisplayUnit, xUnit, setXUnit,
     sessionName, setSessionName, overloadTags, lastAutosave, anyRecording,
     start, stop, toggleMarker, undoMarker, setTag, setCellCount, zero, zeroAll, clearZeros,
@@ -584,7 +641,7 @@ export function RecorderProvider({ children }) {
     recovery, resumeRecovery, discardRecovery,
     pendingSave, resolvePendingSave, discardPendingSave,
     loadIntoA, clearA, loadedSession,
-  }), [version, logInterval, wll, muted, dualMode, keepAwake, displayUnit, xUnit, sessionName, overloadTags, lastAutosave, anyRecording, recovery, pendingSave, loadedSession]);
+  }), [version, logInterval, wll, targetLoad, muted, dualMode, keepAwake, displayUnit, xUnit, sessionName, overloadTags, lastAutosave, anyRecording, recovery, pendingSave, loadedSession]);
 
   return <RecorderCtx.Provider value={value}>{children}</RecorderCtx.Provider>;
 }

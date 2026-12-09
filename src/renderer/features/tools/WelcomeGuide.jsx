@@ -1,48 +1,51 @@
 import { useState } from 'react';
 import { Modal, Button, Checkbox } from '../../ui';
 
-// First-run walkthrough for Customer mode. Also opened from Help & support.
-const STEPS = [
-  { icon: 'gauge', title: 'Welcome to OSCAR', body: <>
-    <p>OSCAR reads <b>T24 wireless load cell transmitters</b> and shows live weight on screen. No cables to the load cells.</p>
-    <p>This short guide covers the basics. It takes about a minute.</p>
-  </> },
-  { icon: 'usb', title: 'Plug in the USB dongle', body: <>
-    <p>Plug the <b>T24 USB receiver</b> into any USB port. OSCAR finds it on its own.</p>
-    <p>The bar at the bottom of the window changes to <b>Dongle connected</b>.</p>
+// Short first-run tours (about a minute each). Customer mode and Service mode
+// each have their own; both can be opened again from Help & support.
+export const CUSTOMER_STEPS = [
+  { icon: 'usb', title: 'Welcome to OSCAR', body: <>
+    <p>OSCAR shows live weight from <b>T24 wireless load cells</b>. Four quick steps:</p>
+    <p><b>1.</b> Plug the T24 USB dongle into this computer. The status light at the bottom of the window turns green.</p>
   </> },
   { icon: 'wifi', title: 'Switch on the load cells', body: <>
-    <p>Turn on the transmitters. They appear on the <b>Live</b> screen within a few seconds.</p>
-    <p>Not showing up? Press <b>Wake sensors</b> at the top of the Live screen to wake transmitters that are asleep.</p>
+    <p><b>2.</b> Turn the transmitters on. They appear within a few seconds. If one doesn't, press <b>Wake sensors</b>.</p>
+    <p>Pick a transmitter on each cell card, then press <b>Zero all</b> to take out the weight of the rigging.</p>
   </> },
-  { icon: 'target', title: 'Choose cells and zero them', body: <>
-    <p>Set <b>Load cells</b> to how many you are using, then pick a transmitter on each cell card.</p>
-    <p>Press <b>Zero</b> on a card (or <b>Zero all</b>) to subtract the weight of rigging, so you only see the load.</p>
-  </> },
-  { icon: 'bell', title: 'Set an overload alarm (optional)', body: <>
-    <p>Open <b>Recording setup</b> and enter the <b>WLL</b>. If any cell goes over it, OSCAR sounds an alarm and flashes the reading. Phones paired through the companion vibrate too.</p>
-    <p>Leave it empty to turn the alarm off.</p>
+  { icon: 'bell', title: 'Alarms', body: <>
+    <p><b>3.</b> Under <b>Recording setup</b>, enter the target load and the WLL. OSCAR chimes at the target, beeps on overload and warns you if a cell stops reporting.</p>
   </> },
   { icon: 'play', title: 'Record and save', body: <>
-    <p>Press <b>Start recording</b>, then <b>Stop &amp; save</b> when the lift is done.</p>
-    <p>Save the result as a <b>PDF report</b>, a <b>CSV file</b> or a <b>graph image</b>. Past sessions stay under <b>Recordings</b>.</p>
-  </> },
-  { icon: 'check', title: 'You\'re ready', body: <>
-    <p>Extras worth knowing:</p>
-    <ul>
-      <li><b>Fullscreen</b> shows big numbers you can read from across the room.</li>
-      <li><b>Phone companion</b> puts live readings on the crew's phones.</li>
-      <li><b>Unit converter</b> covers weight, force, length and pressure.</li>
-    </ul>
-    <p>You can open this guide again from <b>Help &amp; support</b>.</p>
+    <p><b>4.</b> Press <b>Start recording</b>, then <b>Stop &amp; save</b>. Save a PDF report, CSV or graph.</p>
+    <p>Tip: <b>Big view</b> makes the buttons and numbers larger for gloves and sunlight.</p>
   </> },
 ];
 
-export default function WelcomeGuide({ onClose }) {
+export const SERVICE_STEPS = [
+  { icon: 'jobs', title: 'Welcome to OSCAR Service', body: <>
+    <p>Every test follows the four steps in the left-hand menu: <b>Jobs → Record → Review → Certificates</b>. A tick appears as each one is done.</p>
+    <p><b>Jobs:</b> pick the job from SharePoint. Not in the list? Use <b>Add job not in list</b>; you can set the real number later.</p>
+  </> },
+  { icon: 'live', title: 'Record', body: <>
+    <p>The checklist at the top of <b>Record</b> walks you through it: dongle, cells, zero, record. It always shows the next thing to do.</p>
+    <p>The status light at the bottom of the window shows the dongle and cells at a glance: green is good, amber needs a look, red needs action.</p>
+  </> },
+  { icon: 'cert', title: 'Certificates', body: <>
+    <p>Before you save the PDF or e-mail it, OSCAR lists anything missing, such as the PO or the load cell serial.</p>
+    <p>Everything saves as you type. With no internet, e-mails wait in the outbox and send themselves later.</p>
+    <p>Repeat job? <b>Add → Copy from another job</b> starts from an earlier certificate.</p>
+  </> },
+  { icon: 'search', title: 'Find anything', body: <>
+    <p>Press <b>Ctrl + K</b> anywhere to jump to a job, certificate or screen by typing a few letters.</p>
+    <p>Deleted something by mistake? Press <b>Undo</b> on the message that appears.</p>
+  </> },
+];
+
+export default function WelcomeGuide({ onClose, steps = CUSTOMER_STEPS }) {
   const [step, setStep] = useState(0);
   const [dontShow, setDontShow] = useState(true);
-  const s = STEPS[step];
-  const last = step === STEPS.length - 1;
+  const s = steps[step];
+  const last = step === steps.length - 1;
   return (
     <Modal title={s.title} icon={s.icon} onClose={() => onClose(dontShow)}
       footer={<>
@@ -50,13 +53,12 @@ export default function WelcomeGuide({ onClose }) {
         {step > 0 && <Button onClick={() => setStep(step - 1)}>Back</Button>}
         {last
           ? <Button variant="primary" icon="check" onClick={() => onClose(dontShow)}>Get started</Button>
-          : <Button variant="primary" onClick={() => setStep(step + 1)}>{step === 0 ? 'Show me' : 'Next'}</Button>}
+          : <Button variant="primary" onClick={() => setStep(step + 1)}>Next</Button>}
       </>}>
       <div className="welcome-body">{s.body}</div>
-      <div className="welcome-dots" aria-label={`Step ${step + 1} of ${STEPS.length}`}>
-        {STEPS.map((x, i) => <button key={x.title} className={i === step ? 'on' : ''} onClick={() => setStep(i)} aria-label={`Go to step ${i + 1}`} />)}
+      <div className="welcome-dots" aria-label={`Step ${step + 1} of ${steps.length}`}>
+        {steps.map((x, i) => <button key={x.title} className={i === step ? 'on' : ''} onClick={() => setStep(i)} aria-label={`Go to step ${i + 1}`} />)}
       </div>
     </Modal>
   );
 }
-

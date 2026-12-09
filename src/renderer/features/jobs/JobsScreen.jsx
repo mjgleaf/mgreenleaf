@@ -2,10 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   Button, Card, Callout, PageHeader, Input, Badge, EmptyState, Menu, Modal, Tabs, Spinner, Icon, useDialog,
 } from '../../ui';
+import { friendlyError } from '../../utils/friendlyError';
+import Tip from '../../app/Tip';
 import { getElectronAPI } from '../../utils/electronAPI';
 import { useJobs } from '../../app/jobs';
 import { useNav } from '../../app/nav';
-import { useSettings } from '../../app/settings';
+import { useSettings, useRecent } from '../../app/settings';
 import { useNotify } from '../../app/notify';
 import { useAuthMessage } from '../../app/msAuth';
 import { useImportData } from './useImportData';
@@ -17,8 +19,9 @@ const fmtDate = (d) => (d ? new Date(d).toLocaleDateString() : '—');
 export default function JobsScreen() {
   const api = getElectronAPI();
   const jobs = useJobs();
-  const { go } = useNav();
+  const { go, params } = useNav();
   const { settings, update } = useSettings();
+  const { recent } = useRecent();
   const notify = useNotify();
   const dialog = useDialog();
   const importData = useImportData();
@@ -64,10 +67,31 @@ export default function JobsScreen() {
     jobs.selectSharePointJob(row);
     notify.ok(`${row.QuoteNum} selected`, row.LeadCompany || row.Customer || undefined);
   };
-  const hide = async (row) => {
-    if (!(await dialog.confirm({ title: `Hide ${row.QuoteNum}?`, message: 'It disappears from this list. You can restore hidden jobs in Settings.', confirmLabel: 'Hide' }))) return;
-    update({ hiddenJobIds: [...hidden, row.id] });
+  const hide = (row) => {
+    update(s => ({ hiddenJobIds: [...(s.hiddenJobIds || []), row.id] }));
+    notify.undoable(`${row.QuoteNum} hidden`, () => update(s => ({ hiddenJobIds: (s.hiddenJobIds || []).filter(id => id !== row.id) })),
+      'Restore hidden jobs any time in Settings.');
   };
+  const removeLocal = (j) => {
+    const index = jobs.jobs.findIndex(x => x.id === j.id);
+    const wasActive = jobs.activeJobId === j.id;
+    jobs.deleteJob(j.id);
+    notify.undoable(`${j.metadata?.jobNumber || 'Job'} deleted from this computer`, () => jobs.restoreJob(j, index, wasActive));
+  };
+
+  // "Sign in again" from an error anywhere in the app lands here.
+  useEffect(() => { if (params?.signIn) refresh(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [params?.signIn]);
+  useEffect(() => { if (params?.addJob) openAdd(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [params?.addJob]);
+
+  const openRecent = (r) => {
+    if (jobs.recordingRef.current) { notify.warn('Recording in progress', 'Stop the recording before switching jobs.'); return; }
+    const local = jobs.jobs.find(j => j.metadata?.jobNumber === r.jobNumber);
+    const row = list.find(x => x.QuoteNum === r.jobNumber);
+    if (row) jobs.selectSharePointJob(row);
+    else if (local) jobs.switchJob(local.id);
+  };
+  const recentShown = recent.filter(r => r.jobNumber !== (jobs.spJob?.QuoteNum || jobs.activeJob?.metadata?.jobNumber)
+    && (jobs.jobs.some(j => j.metadata?.jobNumber === r.jobNumber) || list.some(x => x.QuoteNum === r.jobNumber))).slice(0, 5);
 
   const localByNumber = useMemo(() => {
     const m = {};
@@ -112,11 +136,16 @@ export default function JobsScreen() {
             <div className="o-muted" style={{ marginTop: 4 }}>Your browser should have opened. Finish signing in there, then come back.</div>
           </Callout>
         )}
-        {error && (
-          <Callout tone="bad" title="Could not load jobs" actions={<Button size="sm" onClick={() => go('settings')}>Check settings</Button>}>
-            {error}{source?.kind === 'cache' ? ' Showing the saved copy instead.' : ''}
-          </Callout>
-        )}
+        {error && (() => {
+          const f = friendlyError(error);
+          return (
+            <Callout tone="bad" title="Could not load jobs"
+              actions={f.action === 'signin' ? <Button size="sm" variant="primary" onClick={refresh}>Sign in again</Button> : <Button size="sm" onClick={refresh}>Try again</Button>}>
+              {f.text}{source?.kind === 'cache' ? ' Showing the saved copy instead.' : ''}
+              {f.detail && <details className="o-toast-detail"><summary>Details</summary>{f.detail}</details>}
+            </Callout>
+          );
+        })()}
         {source?.kind === 'cache' && !error && !loading && (
           <Callout tone="info" icon="cloudOff">Showing the saved copy from {new Date(source.timestamp).toLocaleString()}. Refresh to get new jobs.</Callout>
         )}
@@ -151,6 +180,21 @@ export default function JobsScreen() {
           )}
         </Card>
       )}
+
+      {recentShown.length > 0 && (
+        <div className="o-recent">
+          <span className="o-section-title" style={{ margin: 0 }}>Recent</span>
+          {recentShown.map(r => (
+            <button key={r.jobNumber} className="o-recent-chip" onClick={() => openRecent(r)} title={`Switch to ${r.jobNumber}`}>
+              <b>{r.jobNumber}</b>{r.company ? <span>{r.company}</span> : null}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <Tip id="jobs-search" title="Find anything fast">
+        Press <kbd>Ctrl</kbd> + <kbd>K</kbd> on any screen to jump to a job, certificate or screen by typing a few letters.
+      </Tip>
 
       <div className="o-row" style={{ marginBottom: 4 }}>
         <Tabs value={tab} onChange={setTab} tabs={[
@@ -251,10 +295,9 @@ function LocalJobs({ jobs: list, onEdit }) {
                         if (jobs.recordingRef.current) { notify.warn('Recording in progress', 'Stop the recording first.'); return; }
                         onEdit(j);
                       } }, 'divider'] : []),
-                      { label: 'Delete from this computer…', icon: 'trash', danger: true, onClick: async () => {
-                      const ok = await dialog.confirm({ title: `Delete ${j.metadata?.jobNumber || 'this job'}?`, danger: true, confirmLabel: 'Delete',
-                        message: `Removes ${sets} data set${sets === 1 ? '' : 's'} and all certificate drafts for this job from this computer. SharePoint is not affected. Backups in Recordings are kept.` });
-                      if (ok) jobs.deleteJob(j.id);
+                      { label: 'Delete from this computer', icon: 'trash', danger: true, onClick: () => {
+                      if (jobs.recordingRef.current && jobs.activeJobId === j.id) { notify.warn('Recording in progress', 'Stop the recording first.'); return; }
+                      removeLocal(j);
                     } }]} />
                 </td>
               </tr>

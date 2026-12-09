@@ -18,6 +18,7 @@ setInterval(() => {
   const s = (Date.now() - t0) / 1000;
   const base = Math.min(1, s / 40) * 27000 + Math.sin(s / 3) * 300;
   tags.forEach((tag, i) => {
+    if ((window.__mockSilent || []).includes(tag)) return; // dev: simulate a cell that stops reporting
     const raw = base * (1 + i * 0.03) + Math.random() * 80 + 450;
     emit('live-data-packet', { tag, value: raw - (tares[tag] || 0), tareOffset: tares[tag] || 0, timestamp: Date.now() });
   });

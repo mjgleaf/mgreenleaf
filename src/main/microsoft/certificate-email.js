@@ -4,6 +4,14 @@
 const ctx = require('../context');
 const { printCertificateToPDF } = require('../export/pdf');
 const { sendGraphMail, parseRecipients } = require('./mail');
+const { createOutbox, isNetworkError } = require('./outbox');
+const { userDataPath } = require('../paths');
+
+let outbox = null;
+function getOutbox() {
+    if (!outbox) outbox = createOutbox(userDataPath('outbox'), sendGraphMail);
+    return outbox;
+}
 
 async function handleEmailCertificate(event, opts) {
     const { to, cc, subject, body, fileName } = opts || {};
@@ -41,7 +49,16 @@ async function handleEmailCertificate(event, opts) {
         // Silent-only: by the time a user reaches the email dialog they've signed in for
         // SharePoint (which now also consents Mail.Send), so a token is cached. If not,
         // fail with clear guidance instead of hanging "Sending…" on a device-code login.
-        const resp = await sendGraphMail(message, { saveToSentItems: true });
+        // No connection: keep the finished e-mail (PDF included) in the outbox;
+        // the app sends it automatically once the computer is back online.
+        let resp;
+        try {
+            resp = await sendGraphMail(message, { saveToSentItems: true });
+        } catch (err) {
+            if (!isNetworkError(err)) throw err;
+            getOutbox().enqueue(message, true);
+            return { success: true, queued: true };
+        }
 
         if (!resp.ok) {
             const errText = await resp.text();
@@ -56,4 +73,4 @@ async function handleEmailCertificate(event, opts) {
     }
 }
 
-module.exports = { handleEmailCertificate };
+module.exports = { handleEmailCertificate, getOutbox };

@@ -4,7 +4,8 @@ import { getElectronAPI } from '../../utils/electronAPI';
 import { useNotify } from '../../app/notify';
 import { useNav } from '../../app/nav';
 import { useSettings } from '../../app/settings';
-import WelcomeGuide from './WelcomeGuide';
+import WelcomeGuide, { CUSTOMER_STEPS, SERVICE_STEPS } from './WelcomeGuide';
+import { useTips } from '../../app/settings';
 
 const CONTACTS = [
   { icon: 'phone', label: 'Office', value: '(713) 643-9990', href: 'tel:+17136439990' },
@@ -34,6 +35,7 @@ export default function HelpScreen() {
   const { mode } = useNav();
   const { update } = useSettings();
   const [guide, setGuide] = useState(false);
+  const tips = useTips();
   const [open, setOpen] = useState(0);
 
   const openDoc = async (file) => {
@@ -50,7 +52,10 @@ export default function HelpScreen() {
   return (
     <div className="o-page o-stack" style={{ maxWidth: 1000 }}>
       <PageHeader title="Help & support" subtitle="Guides, answers to common questions, and how to reach Hydro-Wates."
-        actions={mode === 'customer' && <Button icon="play" onClick={() => setGuide(true)}>Show setup guide</Button>} />
+        actions={<>
+          <Button onClick={() => tips.setAllOff(!tips.allOff)}>{tips.allOff ? 'Turn tips back on' : 'Turn off tips'}</Button>
+          <Button icon="play" onClick={() => setGuide(true)}>Show the quick tour</Button>
+        </>} />
 
       <div className="help-grid">
         <Card title="Contact us">
@@ -96,7 +101,8 @@ export default function HelpScreen() {
         </div>
       </Card>
 
-      {guide && <WelcomeGuide onClose={(dontShow) => { setGuide(false); if (dontShow) update({ customerWelcomeDismissed: true }); }} />}
+      {guide && <WelcomeGuide steps={mode === 'service' ? SERVICE_STEPS : CUSTOMER_STEPS}
+        onClose={(dontShow) => { setGuide(false); if (dontShow) update({ [mode === 'service' ? 'serviceWelcomeDismissed' : 'customerWelcomeDismissed']: true }); }} />}
     </div>
   );
 }

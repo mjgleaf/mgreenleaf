@@ -4,6 +4,8 @@ const path = require('path');
 const fs = require('fs');
 
 function registerShellIpc() {
+    ipcMain.handle('app:version', () => app.getVersion());
+
     ipcMain.handle('shell:openExternal', (event, url) => {
         if (url && (url.startsWith('http://') || url.startsWith('https://'))) {
             shell.openExternal(url);

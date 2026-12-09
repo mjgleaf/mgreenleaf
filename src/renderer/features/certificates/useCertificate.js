@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getElectronAPI } from '../../utils/electronAPI';
 import {
   DEFAULT_LAYOUT, normalizeCertData, defaultCertData, fillCustomerInfo, applyTemplate, autoFillFromData,
-  applyGangwayInstrument, slotFrom,
+  applyGangwayInstrument, slotFrom, copyCertData,
 } from './certModel';
 
 const pickNewest = (list, jobNumber) => (list || [])
@@ -156,6 +156,21 @@ export function useCertificate({ key, meta, update, dataSets, spJob, templateMod
     load(certs, idx);
   };
 
+  // New tab started from an earlier certificate (this job or another one).
+  const addCopy = (source, { otherJob = false } = {}) => {
+    const certs = materialize();
+    let cd = copyCertData(source.certData, { otherJob });
+    if (otherJob) cd = fillCustomerInfo(cd, spJob, metaRef.current);
+    certs.push({ name: `${source.name || 'Certificate'} (copy)`, certData: cd, certLayout: source.certLayout || DEFAULT_LAYOUT, testSchema: source.testSchema || null, aiMessages: [] });
+    load(certs, certs.length - 1);
+  };
+
+  /** The current tab as a stored snapshot (for copying it). */
+  const snapshot = () => materialize()[activeIndex];
+
+  /** Put the job's certificates back exactly as they were (Undo). */
+  const restore = (certs, idx) => load(certs, Math.min(idx, certs.length - 1));
+
   const renameCertificate = (idx, name) => {
     const certs = materialize();
     if (idx < certs.length) { certs[idx] = { ...certs[idx], name }; update({ certificates: certs }); }
@@ -182,7 +197,7 @@ export function useCertificate({ key, meta, update, dataSets, spJob, templateMod
 
   return {
     form, setForm, layout, setLayout, schema, setSchema, aiMessages, setAiMessages,
-    tabs, activeIndex, switchTo, addCertificate, renameCertificate, deleteCertificate, reset,
+    tabs, activeIndex, switchTo, addCertificate, addCopy, snapshot, materialize, restore, renameCertificate, deleteCertificate, reset,
     assignedTemplate, hydrated,
   };
 }

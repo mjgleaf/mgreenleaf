@@ -6,6 +6,7 @@ import { DeviceProvider } from './app/device';
 import { JobsProvider } from './app/jobs';
 import { CompanionProvider } from './app/companion';
 import { RecorderProvider } from './app/recorder';
+import { ConnectivityProvider } from './app/connectivity';
 import { NavProvider, useNav } from './app/nav';
 import { DialogProvider, Spinner } from './ui';
 import Shell from './app/Shell';
@@ -48,6 +49,7 @@ export default function App() {
     <ErrorBoundary>
       <SettingsProvider>
         <NotifyProvider>
+          <ConnectivityProvider>
           <DialogProvider>
             <DeviceProvider>
               <JobsProvider>
@@ -61,6 +63,7 @@ export default function App() {
               </JobsProvider>
             </DeviceProvider>
           </DialogProvider>
+          </ConnectivityProvider>
         </NotifyProvider>
       </SettingsProvider>
     </ErrorBoundary>

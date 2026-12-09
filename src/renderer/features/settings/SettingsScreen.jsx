@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getElectronAPI } from '../../utils/electronAPI';
 import { Button, Card, Field, Input, Select, PageHeader, Segmented, Modal, Badge, Switch, useDialog } from '../../ui';
-import { useSettings, useTheme } from '../../app/settings';
+import { useSettings, useTheme, useTips } from '../../app/settings';
 import { useNotify } from '../../app/notify';
 
 const FIELDS = ['clientId', 'tenantId', 'sharepointSite', 'leadListName', 'anthropicKey', 't24GroupId', 'servicePin'];
@@ -21,7 +21,8 @@ function useUpdater() {
 
 function SettingsForm({ onSaved }) {
   const { settings, update } = useSettings();
-  const { theme, setTheme } = useTheme();
+  const { theme, setTheme, fieldMode, setFieldMode, highContrast, setHighContrast } = useTheme();
+  const tips = useTips();
   const notify = useNotify();
   const dialog = useDialog();
   const updater = useUpdater();
@@ -60,6 +61,13 @@ function SettingsForm({ onSaved }) {
         <div className="o-row wrap" style={{ gap: 28, alignItems: 'flex-start' }}>
           <Field label="Theme">
             <Segmented value={theme} onChange={setTheme} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} />
+          </Field>
+          <Field label="On site" hint="Big view: larger buttons and numbers for gloves and tailgates. High contrast: easier to read in sunlight.">
+            <div className="o-col" style={{ gap: 8 }}>
+              <Switch label="Big view" checked={fieldMode} onChange={setFieldMode} />
+              <Switch label="High contrast" checked={highContrast} onChange={setHighContrast} />
+              <Switch label="Show tips" checked={!tips.allOff} onChange={v => tips.setAllOff(!v)} />
+            </div>
           </Field>
           <Field label="Software updates">
             <div className="o-row wrap">

@@ -32,6 +32,7 @@ export default function ReviewScreen() {
   const rec = useRecorder();
   const { go } = useNav();
   const dialog = useDialog();
+  const notify = useNotify();
   const importData = useImportData();
   const job = jobs.activeJob;
   // One time-unit control drives both the axis and the duration figure (v1 had two).
@@ -54,10 +55,10 @@ export default function ReviewScreen() {
           <Segmented value={timeUnit} onChange={rec.setXUnit} options={[{ value: 'min', label: 'minutes' }, { value: 'hour', label: 'hours' }]} />
           <Button icon="upload" onClick={() => importData()}>Add data</Button>
           {job.dataSets.length > 1 && (
-            <Button variant="ghost" icon="trash" onClick={async () => {
-              const ok = await dialog.confirm({ title: 'Clear all data sets?', danger: true, confirmLabel: 'Clear all',
-                message: `Removes all ${job.dataSets.length} data sets from ${job.metadata?.jobNumber || 'this job'}. Backups in Recordings are not affected.` });
-              if (ok) jobs.clearDataSets(job.id);
+            <Button variant="ghost" icon="trash" onClick={() => {
+              const before = job.dataSets;
+              jobs.clearDataSets(job.id);
+              notify.undoable(`${before.length} data sets cleared`, () => jobs.setDataSets(job.id, before), 'Backups in Recordings are not affected.');
             }}>Clear all</Button>
           )}
           <Button variant="primary" icon="cert" onClick={() => go('cert')}>Continue to certificate</Button>
@@ -99,10 +100,10 @@ function DataSetCard({ job, ds, index, timeUnit, unit }) {
     if (res?.success) notify.ok('CSV exported');
     else if (res?.error) notify.error('CSV export failed', res.error);
   };
-  const remove = async () => {
-    const ok = await dialog.confirm({ title: `Remove “${ds.name || `Data set ${index + 1}`}”?`, danger: true, confirmLabel: 'Remove',
-      message: 'This removes it from the job. A recording’s backup in Recordings is not affected.' });
-    if (ok) jobs.removeDataSet(job.id, index);
+  const remove = () => {
+    const before = job.dataSets;
+    jobs.removeDataSet(job.id, index);
+    notify.undoable(`“${ds.name || `Data set ${index + 1}`}” removed`, () => jobs.setDataSets(job.id, before));
   };
 
   return (

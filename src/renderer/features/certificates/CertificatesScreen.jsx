@@ -7,7 +7,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { getElectronAPI } from '../../utils/electronAPI';
 import { printElementToPDF } from '../../utils/print';
 import {
-  Button, PageHeader, EmptyState, Segmented, Select, Menu, Callout, useDialog,
+  Button, PageHeader, EmptyState, Segmented, Select, Menu, Callout, Popover, useDialog,
 } from '../../ui';
 import Icon from '../../ui/Icon';
 import SignaturePad from '../../ui/SignaturePad';
@@ -15,14 +15,17 @@ import { useJobs } from '../../app/jobs';
 import { useNav } from '../../app/nav';
 import { useRecorder } from '../../app/recorder';
 import { useNotify } from '../../app/notify';
+import { useConnectivity } from '../../app/connectivity';
 import { certificateTemplates } from '../../data/certificateTemplates';
 import CertDocument from './CertDocument';
 import CertEditorForm from './CertEditorForm';
-import { AiChat, EmailDialog, SaveTemplateDialog } from './CertDialogs';
+import { AiChat, EmailDialog, SaveTemplateDialog, CopyFromJobDialog } from './CertDialogs';
 import { useCertificate, findCachedJob } from './useCertificate';
 import {
-  LAYOUTS, normalizeCertData, mergeAiFormData, certChartStats, layoutMetrics, certFileBase, resolveContactEmail, hasEnteredData,
+  LAYOUTS, normalizeCertData, mergeAiFormData, certChartStats, layoutMetrics, certFileBase, resolveContactEmail, hasEnteredData, certIssues,
 } from './certModel';
+import { useNow } from '../../app/device';
+import Tip from '../../app/Tip';
 
 const QUICK_SUFFIX = '\n\n[QUICK GENERATE — skip questions, generate the certificate immediately with best guesses for any missing details]';
 const nextFrame = () => new Promise(r => requestAnimationFrame(() => r()));
@@ -54,8 +57,11 @@ export default function CertificatesScreen() {
 export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob = null, templateMode = false, onSaveTemplate, headerExtra }) {
   const rec = useRecorder();
   const notify = useNotify();
+  const conn = useConnectivity();
   const dialog = useDialog();
-  const { go } = useNav();
+  const { go, params } = useNav();
+  const allJobs = useJobs();
+  const now = useNow(5000);
   const cert = useCertificate({ key: jobKey, meta, update, dataSets, spJob, templateMode });
   const { form, setForm, layout, setLayout, schema, setSchema, aiMessages, setAiMessages } = cert;
 
@@ -69,7 +75,43 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
   const [saveTpl, setSaveTpl] = useState(null);
   const [busy, setBusy] = useState('');
   const [overrides, setOverrides] = useState(null);
+  const [copyFrom, setCopyFrom] = useState(false);
   const docRef = useRef(null);
+
+  // Ctrl+K can open a particular certificate tab.
+  useEffect(() => {
+    if (cert.hydrated && Number.isInteger(params?.certIndex) && params.certIndex !== cert.activeIndex) cert.switchTo(params.certIndex);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cert.hydrated, params?.certIndex]);
+
+  const issues = templateMode ? [] : certIssues(form, { meta, dataSets, layout });
+  const mustFix = issues.filter(i => i.severity === 'must');
+
+  // Before a certificate leaves the building: list what is missing.
+  const preflight = async (verb) => {
+    if (!issues.length) return true;
+    const lines = [
+      ...mustFix.map(i => `•  ${i.label}  (required)`),
+      ...issues.filter(i => i.severity !== 'must').map(i => `•  ${i.label}`),
+    ].join('\n');
+    return dialog.confirm({
+      title: mustFix.length ? `This certificate is missing ${mustFix.length} required item${mustFix.length === 1 ? '' : 's'}` : `${issues.length} item${issues.length === 1 ? ' is' : 's are'} blank`,
+      message: `${lines}\n\nGo back and fill ${issues.length === 1 ? 'it' : 'them'} in, or ${verb} anyway.`,
+      confirmLabel: `${verb[0].toUpperCase()}${verb.slice(1)} anyway`, cancelLabel: 'Go back and fix', danger: mustFix.length > 0,
+    });
+  };
+
+  // Certificates on other jobs on this computer, newest job first.
+  const copySources = () => (allJobs?.jobs || []).filter(j => j.id !== jobKey).flatMap(j => {
+    const m = j.metadata || {};
+    const certs = m.certificates?.length ? m.certificates.map((c, i) => (i === (m.activeCertIndex || 0) && m.certData ? { ...c, certData: m.certData, certLayout: m.certLayout || c.certLayout, testSchema: m.testSchema ?? c.testSchema } : c))
+      : m.certData ? [{ name: 'Certificate 1', certData: m.certData, certLayout: m.certLayout, testSchema: m.testSchema }] : [];
+    return certs.filter(c => c.certData).map((c, i) => ({
+      key: `${j.id}-${i}`, jobNumber: m.jobNumber || 'Job', company: m.leadCompany || m.customer || '', name: c.name || `Certificate ${i + 1}`,
+      certNo: c.certData.certNo, testDate: c.certData.testDate, equipment: c.certData.equipmentTested || c.certData.instruments?.[0]?.instrument || '',
+      slot: c, at: j.id,
+    }));
+  }).sort((a, b) => Number(b.at) - Number(a.at));
 
   const displayUnit = rec.displayUnit;
   const xUnit = rec.xUnit;
@@ -143,9 +185,10 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
     setForm(normalizeCertData(d.data));
     notify.ok('Draft opened', d.name);
   };
-  const deleteDraft = async (i) => {
-    const ok = await dialog.confirm({ title: `Delete “${drafts[i].name}”?`, danger: true, confirmLabel: 'Delete', message: 'This cannot be undone.' });
-    if (ok) update(m => ({ drafts: (m.drafts || []).filter((_, k) => k !== i) }));
+  const deleteDraft = (i) => {
+    const before = drafts;
+    update(m => ({ drafts: (m.drafts || []).filter((_, k) => k !== i) }));
+    notify.undoable(`Draft “${before[i].name}” deleted`, () => update({ drafts: before }));
   };
 
   /** Make sure the full-size document is on screen and laid out, then return it. */
@@ -163,6 +206,7 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
   };
 
   const savePdf = async () => {
+    if (!(await preflight('save the PDF'))) return;
     setBusy('pdf');
     try {
       const el = await readyDocument();
@@ -173,6 +217,7 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
   };
 
   const openEmail = async () => {
+    if (!(await preflight('e-mail it'))) return;
     const sp = (spJob && resolveContactEmail(spJob)) ? spJob : (await findCachedJob(meta.jobNumber)) || spJob;
     const to = resolveContactEmail(sp);
     const contact = (sp?.ContactName && String(sp.ContactName).trim()) || form.buyer || form.soldTo || sp?.Customer || 'Customer';
@@ -194,7 +239,10 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
     document.documentElement.classList.add('o-printing');
     try {
       const res = await getElectronAPI().sendCertificateEmail({ to: f.to, cc: f.cc, subject: f.subject, body: f.body, fileName: fileBase });
-      if (res?.success) { await register(); notify.ok('Certificate e-mailed', f.to); }
+      if (res?.queued) {
+        await register(); conn.refreshOutbox();
+        notify.warn('No internet: e-mail queued', `It will send to ${f.to} automatically when this computer is back online.`);
+      } else if (res?.success) { await register(); notify.ok('Certificate e-mailed', f.to); }
       return res;
     } catch (e) {
       return { success: false, error: e.message };
@@ -213,11 +261,12 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
     const name = await dialog.prompt({ title: 'Rename certificate', label: 'Name', defaultValue: cert.tabs[i]?.name || `Certificate ${i + 1}`, confirmLabel: 'Rename' });
     if (name) cert.renameCertificate(i, name);
   };
-  const deleteTab = async (i) => {
-    const t = i === cert.activeIndex ? { ...cert.tabs[i], certData: form } : cert.tabs[i];
-    const ok = await dialog.confirm({ title: `Delete “${t.name || `Certificate ${i + 1}`}”?`, danger: true, confirmLabel: 'Delete',
-      message: hasEnteredData(t.certData) ? 'It has data entered. This cannot be undone.' : 'This cannot be undone.' });
-    if (ok) cert.deleteCertificate(i);
+  const deleteTab = (i) => {
+    const before = cert.materialize();
+    const name = before[i]?.name || `Certificate ${i + 1}`;
+    const was = cert.activeIndex;
+    cert.deleteCertificate(i);
+    notify.undoable(`“${name}” deleted`, () => cert.restore(before, was));
   };
 
   const userTurns = aiMessages.filter(m => m.role === 'user').length;
@@ -234,7 +283,13 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
     <div className="o-page cert-page">
       <PageHeader
         title={templateMode ? 'Template builder' : 'Certificate'}
-        subtitle={templateMode ? 'Set the certificate up once; technicians get it when they open the assigned job.' : `${meta.jobNumber || 'Job'}${meta.leadCompany || meta.customer ? ` · ${meta.leadCompany || meta.customer}` : ''}`}
+        subtitle={templateMode ? 'Set the certificate up once; technicians get it when they open the assigned job.' : <>
+          {`${meta.jobNumber || 'Job'}${meta.leadCompany || meta.customer ? ` · ${meta.leadCompany || meta.customer}` : ''}`}
+          <span className={`o-saved${allJobs?.saveStatus === 'error' ? ' bad' : ''}`}>
+            {allJobs?.saveStatus === 'saving' ? 'Saving…' : allJobs?.saveStatus === 'error' ? 'Not saved — check disk space'
+              : allJobs?.lastSavedAt ? `Saved ${now - allJobs.lastSavedAt < 10000 ? 'just now' : now - allJobs.lastSavedAt < 60000 ? `${Math.round((now - allJobs.lastSavedAt) / 1000)} s ago` : new Date(allJobs.lastSavedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Saves as you type'}
+          </span>
+        </>}
         actions={<>
           {headerExtra}
           {!templateMode && <Segmented value={view} onChange={setView} options={[{ value: 'edit', label: 'Edit' }, { value: 'split', label: 'Side by side' }, { value: 'preview', label: 'Preview' }]} />}
@@ -260,7 +315,12 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
               )}
             </div>
           ))}
-          <button className="cert-tab add" onClick={cert.addCertificate} title="Add another certificate to this job"><Icon name="plus" size={14} /> Add</button>
+          <Menu align="left" trigger={({ toggle }) => <button className="cert-tab add" onClick={toggle} title="Add another certificate to this job"><Icon name="plus" size={14} /> Add <Icon name="chevronDown" size={12} /></button>}
+            items={[
+              { label: 'Blank certificate', icon: 'plus', onClick: cert.addCertificate },
+              { label: `Copy of “${cert.tabs[cert.activeIndex]?.name || `Certificate ${cert.activeIndex + 1}`}”`, icon: 'copy', onClick: () => { cert.addCopy(cert.snapshot()); notify.ok('Copy made', 'Readings, photos, number and signature were cleared. Check the test details.'); } },
+              { label: 'Copy from another job…', icon: 'jobs', onClick: () => setCopyFrom(true) },
+            ]} />
         </div>
       )}
 
@@ -271,6 +331,23 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
           <Select value={layout} onChange={e => setLayout(e.target.value)} options={layoutOptions} />
         </label>
         <div className="o-spacer" />
+        {!templateMode && (
+          <Popover trigger={({ toggle }) => (
+            <Button onClick={toggle} icon={issues.length ? 'alert' : 'check'}
+              className={issues.length ? (mustFix.length ? 'o-chip-bad' : 'o-chip-warn') : 'o-chip-ok'}>
+              {issues.length ? `${issues.length} to check` : 'Ready to send'}
+            </Button>
+          )}>
+            <div style={{ width: 320 }}>
+              {issues.length === 0 ? <div>Everything OSCAR checks is filled in.</div> : <>
+                <div className="o-section-title" style={{ marginTop: 0 }}>Before you send it</div>
+                <ul className="o-issues">
+                  {issues.map(i => <li key={i.id} className={i.severity}>{i.label}{i.severity === 'must' && <b> · required</b>}</li>)}
+                </ul>
+              </>}
+            </div>
+          </Popover>
+        )}
         {!templateMode && (
           <Menu trigger={({ toggle }) => <Button icon="history" iconRight="chevronDown" onClick={toggle}>Drafts{drafts.length ? ` (${drafts.length})` : ''}</Button>}
             items={[
@@ -289,6 +366,11 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
         <Button variant="ghost" icon="undo" onClick={reset}>Reset</Button>
       </div>
 
+      {!templateMode && (
+        <Tip id="cert-copy" title="Repeat work?">
+          Use <b>Add → Copy from another job</b> to start from an earlier certificate. The equipment and set-up come across; readings, number and signature are cleared.
+        </Tip>
+      )}
       {showAiOffer && (
         <Callout tone="info" icon="sparkles" title="Start this certificate with AI?"
           actions={<><Button size="sm" variant="primary" onClick={() => { setAiOfferDismissed(true); setAiOpen(true); }}>Describe the test</Button><Button size="sm" variant="ghost" onClick={() => setAiOfferDismissed(true)}>I'll fill it in</Button></>}>
@@ -324,6 +406,8 @@ export function CertificateEditor({ jobKey, meta, update, dataSets = [], spJob =
       {aiOpen && <AiChat messages={aiMessages} busy={aiBusy} error={aiError}
         onSend={t => runAi(t)} onQuick={t => runAi(t + QUICK_SUFFIX)}
         onNewChat={() => { setAiMessages([]); setAiError(''); }} onClose={() => { setAiOpen(false); setAiError(''); }} />}
+      {copyFrom && <CopyFromJobDialog sources={copySources()} onClose={() => setCopyFrom(false)}
+        onPick={(src) => { setCopyFrom(false); cert.addCopy(src.slot, { otherJob: true }); notify.ok(`Copied from ${src.jobNumber}`, 'Customer details are from this job. Check the test details before you send it.'); }} />}
       {signing && <SignaturePad onSave={sign} onClose={() => setSigning(false)} />}
       {email && <EmailDialog initial={email} fileBase={fileBase} onSend={sendEmail} onClose={() => setEmail(null)} />}
       {saveTpl && <SaveTemplateDialog initial={saveTpl} onClose={() => setSaveTpl(null)} onSave={async ({ name, jobNumber }) => {

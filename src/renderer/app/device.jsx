@@ -10,7 +10,8 @@ const listeners = new Set();
 const packetListeners = new Set();
 let devices = {};        // tag -> latest packet { tag, value, tareOffset, timestamp, synthetic }
 let lastReal = {};       // tag -> timestamp of last real (non-synthetic) packet
-let snapshot = { devices, lastReal };
+let lastChange = {};     // tag -> timestamp the reading last moved (real packets only)
+let snapshot = { devices, lastReal, lastChange };
 let dirty = false;
 let flushTimer = null;
 
@@ -18,11 +19,15 @@ function flush() {
   flushTimer = null;
   if (!dirty) return;
   dirty = false;
-  snapshot = { devices, lastReal };
+  snapshot = { devices, lastReal, lastChange };
   listeners.forEach(l => l());
 }
 
 function ingest(packet) {
+  const prev = devices[packet.tag];
+  if (!packet.synthetic && (!prev || Math.abs((prev.value ?? 0) - (packet.value ?? 0)) > 1e-6 || !lastChange[packet.tag])) {
+    lastChange = { ...lastChange, [packet.tag]: packet.timestamp };
+  }
   devices = { ...devices, [packet.tag]: packet };
   // Synthetic watchdog packets repeat the last value; they must not make a
   // dead transmitter look live.
@@ -57,6 +62,25 @@ export function signalOf(tag, snap, now) {
   if (age < 2000) return { tone: 'ok', label: 'Live', age };
   if (age < 5000) return { tone: 'ok', label: `${Math.round(age / 1000)} s ago`, age };
   return { tone: 'warn', label: `${Math.round(age / 1000)} s ago`, age };
+}
+
+// Problems with the cells a test is using, worst first. Used by the status
+// light, the Record screen and the alarms.
+//   silent: no real packet for SILENT_MS (switched off, flat battery, out of range)
+//   frozen: packets arrive but the value has not moved for FROZEN_MS
+export const SILENT_MS = 10000;
+export const FROZEN_MS = 90000;
+export function cellProblems(tags, snap, now) {
+  const out = [];
+  for (const tag of tags) {
+    if (!tag) continue;
+    const real = snap.lastReal[tag];
+    if (!real) { out.push({ tag, kind: 'missing' }); continue; }
+    if (now - real > SILENT_MS) { out.push({ tag, kind: 'silent', secs: Math.round((now - real) / 1000) }); continue; }
+    const ch = snap.lastChange?.[tag];
+    if (ch && now - ch > FROZEN_MS) out.push({ tag, kind: 'frozen', secs: Math.round((now - ch) / 1000) });
+  }
+  return out;
 }
 
 // ── Device status + main-process notices ────────────────────────────────

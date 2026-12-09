@@ -54,6 +54,45 @@ export function useTagNames() {
 export function useTheme() {
   const { settings, update } = useSettings();
   const theme = settings.theme === 'light' ? 'light' : 'dark';
-  useEffect(() => { document.documentElement.setAttribute('data-theme', theme); }, [theme]);
-  return { theme, setTheme: (t) => update({ theme: t }), toggle: () => update({ theme: theme === 'dark' ? 'light' : 'dark' }) };
+  // Field mode: bigger buttons and numbers for gloves, sunlight and tailgates.
+  // High contrast: stronger text and borders for bright light.
+  const fieldMode = !!settings.fieldMode;
+  const highContrast = !!settings.highContrast;
+  useEffect(() => {
+    const el = document.documentElement;
+    el.setAttribute('data-theme', theme);
+    if (fieldMode) el.setAttribute('data-field', 'on'); else el.removeAttribute('data-field');
+    if (highContrast) el.setAttribute('data-contrast', 'high'); else el.removeAttribute('data-contrast');
+  }, [theme, fieldMode, highContrast]);
+  return {
+    theme, setTheme: (t) => update({ theme: t }), toggle: () => update({ theme: theme === 'dark' ? 'light' : 'dark' }),
+    fieldMode, setFieldMode: (v) => update({ fieldMode: !!v }),
+    highContrast, setHighContrast: (v) => update({ highContrast: !!v }),
+  };
+}
+
+// One-off hints shown where they are useful. Dismissed tips are remembered.
+export function useTips() {
+  const { settings, update } = useSettings();
+  const dismissed = settings.dismissedTips || [];
+  return {
+    shown: (id) => !settings.tipsOff && !dismissed.includes(id),
+    dismiss: (id) => update(s => ({ dismissedTips: [...new Set([...(s.dismissedTips || []), id])] })),
+    allOff: !!settings.tipsOff,
+    setAllOff: (v) => update(v ? { tipsOff: true } : { tipsOff: false, dismissedTips: [] }),
+  };
+}
+
+// Recently opened jobs (newest first), shared by the Jobs screen and Ctrl+K search.
+export function useRecent() {
+  const { settings, update } = useSettings();
+  const recent = settings.recentJobs || [];
+  const push = useCallback((entry) => {
+    if (!entry?.jobNumber) return;
+    update(s => {
+      const list = (s.recentJobs || []).filter(r => r.jobNumber !== entry.jobNumber);
+      return { recentJobs: [{ ...entry, at: Date.now() }, ...list].slice(0, 8) };
+    });
+  }, [update]);
+  return { recent, push };
 }

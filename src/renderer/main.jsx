@@ -4,6 +4,7 @@ import './styles/tokens.css';
 import './styles/base.css';
 import './styles/shell.css';
 import './styles/screens.css';
+import './styles/ux.css';
 
 async function boot() {
   // Browser-only dev simulator (never bundled into the Electron build path

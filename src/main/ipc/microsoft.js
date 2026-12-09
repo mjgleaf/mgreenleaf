@@ -3,7 +3,7 @@ const { ipcMain } = require('electron');
 const { logout } = require('../microsoft/auth');
 const { fetchLeadList, fetchEquipmentForJob } = require('../microsoft/sharepoint');
 const templates = require('../microsoft/job-templates');
-const { handleEmailCertificate } = require('../microsoft/certificate-email');
+const { handleEmailCertificate, getOutbox } = require('../microsoft/certificate-email');
 const { loadJobCache, loadTemplatesCache } = require('../storage/caches');
 
 function registerMicrosoftIpc() {
@@ -20,6 +20,8 @@ function registerMicrosoftIpc() {
     ipcMain.handle('templates:getCache', () => loadTemplatesCache());
 
     ipcMain.handle('email:sendCertificate', handleEmailCertificate);
+    ipcMain.handle('email:outbox', () => getOutbox().summary());
+    ipcMain.handle('email:flushOutbox', () => getOutbox().flush());
 }
 
 module.exports = { registerMicrosoftIpc };

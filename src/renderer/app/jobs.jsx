@@ -84,6 +84,7 @@ export function JobsProvider({ children }) {
   const [spJob, setSpJob] = useState(null);          // selected SharePoint job (row from Lead List)
   const [loaded, setLoaded] = useState(false);
   const [saveStatus, setSaveStatus] = useState('synced'); // synced | saving | error
+  const [lastSavedAt, setLastSavedAt] = useState(null);
   // Set by the recorder: true while any test is recording. The job a
   // recording started under must never be re-targeted mid-test.
   const recordingRef = useRef(false);
@@ -110,7 +111,10 @@ export function JobsProvider({ children }) {
     const t = setTimeout(() => {
       setSaveStatus('saving');
       getElectronAPI().saveData({ jobs, lastActiveJobId: activeJobId }, FILE)
-        .then(res => setSaveStatus(res?.success === false ? 'error' : 'synced'))
+        .then(res => {
+          if (res?.success === false) setSaveStatus('error');
+          else { setSaveStatus('synced'); setLastSavedAt(Date.now()); }
+        })
         .catch(() => setSaveStatus('error'));
     }, 500);
     return () => clearTimeout(t);
@@ -259,11 +263,22 @@ export function JobsProvider({ children }) {
     if (sameId(jobId, activeJobId)) { setActiveJobId(null); setSpJob(null); }
   }, [activeJobId]);
 
+  // Undo support: put back a deleted job / a job's data sets exactly as they were.
+  const restoreJob = useCallback((job, index = 0, wasActive = false) => {
+    setJobs(prev => {
+      if (prev.some(j => sameId(j.id, job.id))) return prev;
+      const next = [...prev]; next.splice(Math.min(index, next.length), 0, job); return next;
+    });
+    if (wasActive && !recordingRef.current) { setActiveJobId(job.id); syncSp(job); }
+  }, [syncSp]);
+  const setDataSets = useCallback((jobId, dataSets) => mapJob(jobId, j => ({ ...j, dataSets })), [mapJob]);
+
   const jobNumber = spJob?.QuoteNum || activeJob?.metadata?.jobNumber || null;
 
   const value = {
-    jobs, loaded, activeJob, activeJobId, spJob, jobNumber, saveStatus, recordingRef,
+    jobs, loaded, activeJob, activeJobId, spJob, jobNumber, saveStatus, lastSavedAt, recordingRef,
     switchJob, selectSharePointJob, addManualJob, renumberJob, addDataSet, updateMetadata, updateDataSet, removeDataSet, clearDataSets, deleteJob,
+    restoreJob, setDataSets,
   };
   return <JobsCtx.Provider value={value}>{children}</JobsCtx.Provider>;
 }

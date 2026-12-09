@@ -16,6 +16,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     savePDF: (title) => ipcRenderer.invoke('storage:savePDF', title),
     sendCertificateEmail: (opts) => ipcRenderer.invoke('email:sendCertificate', opts),
+    getOutbox: () => ipcRenderer.invoke('email:outbox'),
+    flushOutbox: () => ipcRenderer.invoke('email:flushOutbox'),
+    getAppVersion: () => ipcRenderer.invoke('app:version'),
     saveCSV: (data, defaultName) => ipcRenderer.invoke('storage:saveCSV', data, defaultName),
 
     // Settings & SharePoint

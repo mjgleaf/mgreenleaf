@@ -4,8 +4,10 @@ import {
 } from '../../ui';
 import LoadChart, { unitFactor, unitLabel } from '../../ui/LoadChart';
 import { useRecorder, SAMPLE_RATES } from '../../app/recorder';
-import { useDevice, useLiveDevices, useNow, signalOf } from '../../app/device';
-import { useTagNames } from '../../app/settings';
+import { useDevice, useLiveDevices, useNow, signalOf, cellProblems } from '../../app/device';
+import { useTagNames, useTheme } from '../../app/settings';
+import Tip from '../../app/Tip';
+import TestChecklist from './TestChecklist';
 import { useJobs } from '../../app/jobs';
 import { useNav } from '../../app/nav';
 import { getTagLabel, getTagDisplayName } from '../../utils/tagNames';
@@ -28,11 +30,18 @@ export default function LiveScreen() {
   const { tagNames, rename } = useTagNames();
   const jobs = useJobs();
   const { mode, go } = useNav();
+  const { fieldMode, setFieldMode } = useTheme();
+  const now = useNow();
   const [fullscreen, setFullscreen] = useState(false);
   const [renaming, setRenaming] = useState(null);
   const service = mode === 'service';
   const heard = Object.keys(snap.devices);
   const tests = rec.dualMode ? ['A', 'B'] : ['A'];
+  const usedTags = tests.flatMap(id => rec.tests[id].tags.slice(0, rec.tests[id].cellCount)).filter(Boolean);
+  const problems = connected ? cellProblems(usedTags, snap, now) : [];
+  const silent = problems.filter(p => p.kind !== 'frozen');
+  const frozen = problems.filter(p => p.kind === 'frozen' && rec.anyRecording);
+  const nm = (tag) => getTagDisplayName(tag, tagNames);
 
   return (
     <div className="o-page live">
@@ -43,6 +52,8 @@ export default function LiveScreen() {
           : 'Live load cell readings'}
         actions={<>
           <Button icon="zap" onClick={rec.wake} disabled={!connected} title="Broadcast a wake-up to all nearby transmitters">Wake sensors</Button>
+          <Button icon="eye" onClick={() => setFieldMode(!fieldMode)} variant={fieldMode ? 'primary' : undefined}
+            title="Bigger buttons and numbers for gloves, sunlight and laptops on a tailgate">{fieldMode ? 'Big view on' : 'Big view'}</Button>
           <Button icon="maximize" onClick={() => setFullscreen(true)}>Fullscreen</Button>
           <LiveSettings service={service} />
         </>}
@@ -55,7 +66,22 @@ export default function LiveScreen() {
         )}
       </PageHeader>
 
+      {service && <TestChecklist />}
+
       <div className="o-col" style={{ gap: 10, marginBottom: 14 }}>
+        {silent.length > 0 && (
+          <Callout tone={rec.anyRecording ? 'bad' : 'warn'} icon="wifi"
+            title={silent.length === 1 ? `${nm(silent[0].tag)} is not reporting` : `${silent.length} cells are not reporting`}
+            actions={<Button size="sm" icon="zap" onClick={rec.wake}>Wake sensors</Button>}>
+            {silent.map(p => p.kind === 'missing' ? `${nm(p.tag)}: not heard since OSCAR started` : `${nm(p.tag)}: last heard ${p.secs} s ago`).join(' · ')}.
+            {' '}Check each one is switched on, its battery, and that it is within range of the dongle.
+          </Callout>
+        )}
+        {frozen.length > 0 && (
+          <Callout tone="warn" title={`Reading not changing: ${frozen.map(p => nm(p.tag)).join(', ')}`}>
+            The value has stayed exactly the same for over {Math.round(Math.min(...frozen.map(p => p.secs)) / 60)} min. That is unusual for a load cell under load. Check the cell and its cable, or compare with the handheld.
+          </Callout>
+        )}
         {!connected && (
           <Callout tone="bad" icon="usb" title="Dongle disconnected">Plug in the T24 USB dongle to stream live data. Recording resumes automatically when it is plugged back in.</Callout>
         )}
@@ -86,6 +112,11 @@ export default function LiveScreen() {
         )}
       </div>
 
+      <Tip id="live-alarms" title="Alarms">
+        Set a target test load and an overload limit under <b>Recording setup</b>. OSCAR chimes when the target is reached, beeps on overload,
+        and sounds two low tones if a cell stops reporting during a test.
+      </Tip>
+
       <div className={rec.dualMode ? 'dual' : undefined}>
         {tests.map(id => (
           <TestPanel key={id} id={id} snap={snap} tagNames={tagNames} onRename={setRenaming} service={service} />
@@ -110,6 +141,9 @@ function LiveSettings({ service }) {
       <div className="o-col" style={{ gap: 14, width: 300 }}>
         <Field label="Sample rate" hint={rec.anyRecording ? 'Locked while recording' : 'How often each cell is written to the recording.'}>
           <Select value={rec.logInterval} disabled={rec.anyRecording} onChange={e => rec.setLogInterval(parseInt(e.target.value, 10))} options={SAMPLE_RATES} />
+        </Field>
+        <Field label="Target test load (lbs)" hint="Chimes and shows a message once the total reaches this while recording. Blank = off.">
+          <Input type="number" min={0} value={rec.targetLoad || ''} placeholder="Off" onChange={e => rec.setTargetLoad(parseFloat(e.target.value) || 0)} />
         </Field>
         <Field label="Overload alarm (WLL, lbs)" hint="Alarms when any assigned cell exceeds this. Also drawn on the graph. Blank = off.">
           <Input type="number" min={0} value={rec.wll || ''} placeholder="Off" onChange={e => rec.setWll(parseFloat(e.target.value) || 0)} />
@@ -208,6 +242,11 @@ function TestPanel({ id, snap, tagNames, onRename, service }) {
             <div className="label">Total load{dual ? ` · Test ${id}` : ''}</div>
             <div className="big o-num">{fmt(total * uf, unit)}<small>{unitLabel(unit)}</small></div>
           </div>
+          {rec.targetLoad > 0 && (
+            <div className="o-muted" style={{ fontSize: 12, marginTop: 6 }}>
+              {Math.abs(total) >= rec.targetLoad ? <b style={{ color: 'var(--ok)' }}>Target reached</b> : `${Math.round(Math.abs(total) / rec.targetLoad * 100)}% of target`} · target {fmt(rec.targetLoad * uf, unit)} {unitLabel(unit)}
+            </div>
+          )}
           {pct !== null && (
             <>
               <div className="wll-bar"><i style={{ width: `${pct}%`, background: pct >= 100 ? 'var(--bad)' : pct >= 90 ? 'var(--warn)' : 'var(--ok)' }} /></div>
